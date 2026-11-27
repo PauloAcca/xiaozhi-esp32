@@ -20,12 +20,14 @@ constexpr float S(float css_px) { return css_px * kScale; }
 constexpr int kScreen = 240;
 constexpr float kCenter = kScreen / 2.0f;
 constexpr float kPi = 3.14159265f;
+constexpr float kDeg = kPi / 180.0f;
 
 constexpr uint32_t kColorEye = 0xeaf3ff;
 constexpr uint32_t kColorPupil = 0x0d1114;
 constexpr uint32_t kColorPupilRim = 0x3fa97b;
 constexpr uint32_t kColorAccent = 0xffb26b;
 constexpr uint32_t kColorCheek = 0xff9bb5;
+constexpr uint32_t kColorStar = 0xffd25a;
 
 constexpr float kEyeLeftEdge = S(36);             // .e2.l { left: 36px }
 constexpr float kEyeRightEdge = kScreen - S(36);  // .e2.r { right: 36px }
@@ -40,13 +42,24 @@ constexpr float kEqMinH = S(5), kEqMaxH = S(20);
 constexpr float kDot = S(7), kDotGap = S(5), kDotsTop = S(20), kDotsRight = kScreen - S(22);
 constexpr float kArcEyeD = S(40), kArcEyeTop = S(70);  // feliz: arco de 40 px, top 70
 constexpr float kSmileD = S(36);
-constexpr float kTiltSin = 0.0523f;               // sin(3 grados)
+constexpr float kSpiralD = S(36), kSpiralTop = S(58);  // mareado: espiral de 36 px, top 58
+constexpr float kSpiralInD = S(18);
+constexpr float kStarSize = 14, kStarOrbit = 96;      // estrellitas dentro de la pantalla
 
 constexpr uint32_t kGeomMs = 380;    // transición de forma, con rebote
 constexpr uint32_t kFadeMs = 300;    // aparición/desaparición de detalles
 constexpr uint32_t kWakeMs = 700;    // despertar: animación "pop" del CSS
 constexpr uint32_t kPingMs = 800;    // anillo que se expande al despertar
 constexpr uint32_t kEmotionMs = 2500;
+constexpr uint32_t kAgitatedMs = 1300;  // shake(): agitado 1300 ms...
+constexpr uint32_t kDizzyMs = 3800;     // ...y mareado 3800 ms
+
+const char* const kDizzyPhrases[] = {
+    "¡Uy, uy! Qué mareo...",
+    "Pará, pará, que me desarmás.",
+    "Me diste vueltas la cabeza.",
+    "Ya está, no me agites más.",
+};
 
 float Clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 float Lerp(float a, float b, float t) { return a + (b - a) * t; }
@@ -89,6 +102,11 @@ void SetRotation(lv_obj_t* obj, float deg) {
         lv_obj_set_style_transform_pivot_y(obj, lv_pct(50), 0);
         lv_obj_set_style_transform_rotation(obj, v, 0);
     }
+}
+void SetArcRotation(lv_obj_t* arc, float deg) {
+    int v = static_cast<int>(deg) % 360;
+    if (v < 0) v += 360;
+    if (lv_arc_get_rotation(arc) != v) lv_arc_set_rotation(arc, v);
 }
 // Posiciona por el centro; lv_obj_set_pos/size ya ignoran valores iguales.
 void PlaceCenter(lv_obj_t* obj, float cx, float cy, float w, float h) {
@@ -212,6 +230,9 @@ void FaceDisplay::SetupUI() {
         lv_obj_align(shine, LV_ALIGN_TOP_RIGHT, -Px(S(5)), Px(S(4)));
 
         arc_eye_[i] = MakeArc(face_, 180, 360, S(5));  // ∩
+        // Espiral de mareado: anillo sin el cuarto izquierdo + anillo chico sin el derecho
+        spiral_out_[i] = MakeArc(face_, 225, 135, S(4));
+        spiral_in_[i] = MakeArc(face_, 45, 315, S(3));
 
         brow_[i] = MakeBox(face_, kColorEye);
         lv_obj_set_style_radius(brow_[i], LV_RADIUS_CIRCLE, 0);
@@ -235,6 +256,13 @@ void FaceDisplay::SetupUI() {
     for (int i = 0; i < 3; i++) {
         dots_[i] = MakeBox(face_, kColorAccent);
         lv_obj_set_style_radius(dots_[i], LV_RADIUS_CIRCLE, 0);
+
+        // Estrellitas de mareado: rombos amarillos (la fuente no trae el carácter ★)
+        stars_[i] = MakeBox(face_, kColorStar);
+        lv_obj_set_size(stars_[i], Px(kStarSize * 0.72f), Px(kStarSize * 0.72f));
+        lv_obj_set_style_radius(stars_[i], 2, 0);
+        SetRotation(stars_[i], 45);
+        lv_obj_add_flag(stars_[i], LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_update_layout(face_);  // fija el tamaño de las letras una sola vez
 
@@ -266,6 +294,11 @@ void FaceDisplay::SetChatMessage(const char* role, const char* content) {
     if (role != nullptr && strcmp(role, "user") == 0 && content != nullptr && content[0] != '\0') {
         user_spoke_.store(true);
     }
+}
+
+void FaceDisplay::OnShake() {
+    uint32_t now = lv_tick_get();
+    shake_at_.store(now == 0 ? 1 : now);
 }
 
 void FaceDisplay::TimerCb(lv_timer_t* timer) {
@@ -330,7 +363,7 @@ FaceDisplay::Pose FaceDisplay::PoseFor(FaceState state) {
             p.talk_amt = 1;
             p.squash_amt = 1;
             // Sin rebote de toda la cara: obligaba a redibujar casi toda la pantalla en cada
-            // cuadro mientras se reproduce el audio, y la respuesta se entrecortaba.
+            // cuadro mientras se reproduce el audio.
             p.bob_amt = 0;
             break;
         case FaceState::Happy:  // ojos en arco, sonrisa en U, cachetes
@@ -341,6 +374,37 @@ FaceDisplay::Pose FaceDisplay::PoseFor(FaceState state) {
             p.pupil_opa = 0;
             p.cheek_opa = 0.65f;
             p.smile_opa = 1;
+            break;
+        case FaceState::Agitated:  // tiembla, ojos enormes, pupilas chiquitas, boca en "O"
+            p.eye_w = S(46);
+            p.eye_h = S(66);
+            p.eye_top = S(42);
+            p.pupil = S(12);
+            p.brow_y = S(26) - S(9);
+            p.brow_opa = 0.9f;
+            p.mouth_w = S(14);
+            p.mouth_h = S(14);
+            p.mouth_opa = 1;
+            p.shake_amt = 1;
+            break;
+        case FaceState::Dizzy:  // ojos en espiral, boca ondulada, cejas torcidas, estrellas
+            p.eye_w = S(36);
+            p.eye_h = S(36);
+            p.eye_top = S(58);
+            p.eye_opa = 0;
+            p.spiral_opa = 1;
+            p.pupil_opa = 0;
+            p.brow_l_dy = -S(4);
+            p.brow_r_dy = -S(4);
+            p.brow_l_rot = 10;
+            p.brow_r_rot = -10;
+            p.brow_opa = 0.9f;
+            p.mouth_w = S(22);
+            p.mouth_h = S(10);
+            p.mouth_opa = 1;
+            p.wobble_amt = 1;
+            p.sway_amt = 1;
+            p.star_opa = 1;
             break;
     }
     return p;
@@ -357,11 +421,13 @@ FaceDisplay::Pose FaceDisplay::Blend(const Pose& a, const Pose& b, float g, floa
     p.brow_l_dy = Lerp(a.brow_l_dy, b.brow_l_dy, g);
     p.brow_r_dy = Lerp(a.brow_r_dy, b.brow_r_dy, g);
     p.brow_l_rot = Lerp(a.brow_l_rot, b.brow_l_rot, g);
+    p.brow_r_rot = Lerp(a.brow_r_rot, b.brow_r_rot, g);
     p.mouth_w = Lerp(a.mouth_w, b.mouth_w, g);
     p.mouth_h = Lerp(a.mouth_h, b.mouth_h, g);
     p.tilt = Lerp(a.tilt, b.tilt, g);
     p.eye_opa = Lerp(a.eye_opa, b.eye_opa, f);
     p.arc_opa = Lerp(a.arc_opa, b.arc_opa, f);
+    p.spiral_opa = Lerp(a.spiral_opa, b.spiral_opa, f);
     p.pupil_opa = Lerp(a.pupil_opa, b.pupil_opa, f);
     p.brow_opa = Lerp(a.brow_opa, b.brow_opa, f);
     p.cheek_opa = Lerp(a.cheek_opa, b.cheek_opa, f);
@@ -370,11 +436,15 @@ FaceDisplay::Pose FaceDisplay::Blend(const Pose& a, const Pose& b, float g, floa
     p.zz_opa = Lerp(a.zz_opa, b.zz_opa, f);
     p.eq_opa = Lerp(a.eq_opa, b.eq_opa, f);
     p.dots_opa = Lerp(a.dots_opa, b.dots_opa, f);
+    p.star_opa = Lerp(a.star_opa, b.star_opa, f);
     p.look_amt = Lerp(a.look_amt, b.look_amt, f);
     p.squash_amt = Lerp(a.squash_amt, b.squash_amt, f);
     p.bob_amt = Lerp(a.bob_amt, b.bob_amt, f);
     p.talk_amt = Lerp(a.talk_amt, b.talk_amt, f);
     p.brow_wave_amt = Lerp(a.brow_wave_amt, b.brow_wave_amt, f);
+    p.shake_amt = Lerp(a.shake_amt, b.shake_amt, f);
+    p.sway_amt = Lerp(a.sway_amt, b.sway_amt, f);
+    p.wobble_amt = Lerp(a.wobble_amt, b.wobble_amt, f);
     return p;
 }
 
@@ -382,6 +452,19 @@ FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
     DeviceState ds = Application::GetInstance().GetDeviceState();
     if (ds != kDeviceStateListening) {
         user_spoke_.store(false);
+    }
+
+    // Sacudida: agitado y después mareado, por encima de cualquier otro estado.
+    uint32_t shake = shake_at_.load();
+    if (shake != 0) {
+        uint32_t t = now - shake;
+        if (t < kAgitatedMs) {
+            return FaceState::Agitated;
+        }
+        if (t < kAgitatedMs + kDizzyMs) {
+            return FaceState::Dizzy;
+        }
+        shake_at_.compare_exchange_strong(shake, 0);
     }
 
     bool awake = ds == kDeviceStateConnecting || ds == kDeviceStateListening ||
@@ -423,13 +506,20 @@ void FaceDisplay::EnterState(FaceState state, uint32_t now) {
     from_ = current_;  // parte de donde está, aunque la transición anterior no haya terminado
     state_ = state;
     state_since_ = now;
-    // Mientras reproduce audio, menos cuadros por segundo (20 en lugar de 30).
-    if (timer_ != nullptr) {
-        lv_timer_set_period(timer_, state == FaceState::Speak ? 50 : 33);
-    }
     blink_until_ = 0;
     double_blink_at_ = 0;
     next_blink_ = now + 1500 + esp_random() % 2000;
+    // Mientras reproduce audio, o mientras se mueve toda la cara (agitado/mareado),
+    // menos cuadros por segundo (20 en lugar de 30).
+    if (timer_ != nullptr) {
+        bool heavy = state == FaceState::Speak || state == FaceState::Agitated ||
+                     state == FaceState::Dizzy;
+        lv_timer_set_period(timer_, heavy ? 50 : 33);
+    }
+    if (state == FaceState::Dizzy) {
+        // Globito del HTML: una frase al azar como aviso arriba (mutex de LVGL recursivo).
+        ShowNotification(kDizzyPhrases[esp_random() % 4], kDizzyMs);
+    }
 }
 
 void FaceDisplay::Tick() {
@@ -441,9 +531,11 @@ void FaceDisplay::Tick() {
     float fade_t = Clamp01(elapsed / static_cast<float>(kFadeMs));
     current_ = Blend(from_, PoseFor(state_), geom_t, fade_t);
 
-    // Parpadeo irregular (no dormido ni contento): los ojos se aplastan un instante.
+    // Parpadeo irregular (no dormido, contento, agitado ni mareado).
     float blink = 1.0f;
-    if (state_ != FaceState::Sleep && state_ != FaceState::Happy) {
+    bool can_blink = state_ != FaceState::Sleep && state_ != FaceState::Happy &&
+                     state_ != FaceState::Agitated && state_ != FaceState::Dizzy;
+    if (can_blink) {
         if (now >= next_blink_) {
             blink_until_ = now + 110;
             double_blink_at_ = (esp_random() % 4 == 0) ? now + 260 : 0;
@@ -462,25 +554,48 @@ void FaceDisplay::Tick() {
 }
 
 void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
-    // Desplazamiento vertical de toda la cara: "pop" al despertar y rebote al hablar.
-    float dy_face = 0;
+    // Movimiento de toda la cara: desplazamiento (face_dx/dy) y giro (angle, en grados CSS).
+    float face_dx = 0, face_dy = 0;
+    float angle = -3.0f * pose.tilt;  // escuchando: rotate(-3deg)
+
     uint32_t since_wake = now - wake_since_;
     if (wake_since_ != 0 && since_wake < kWakeMs) {
         // keyframes pop: 35% -> -12px, 70% -> +2px, 100% -> 0
         float u = since_wake / static_cast<float>(kWakeMs);
-        if (u < 0.35f) dy_face = Lerp(0, -S(12), EaseInOut(u / 0.35f));
-        else if (u < 0.7f) dy_face = Lerp(-S(12), S(2), EaseInOut((u - 0.35f) / 0.35f));
-        else dy_face = Lerp(S(2), 0, EaseInOut((u - 0.7f) / 0.3f));
+        if (u < 0.35f) face_dy = Lerp(0, -S(12), EaseInOut(u / 0.35f));
+        else if (u < 0.7f) face_dy = Lerp(-S(12), S(2), EaseInOut((u - 0.35f) / 0.35f));
+        else face_dy = Lerp(S(2), 0, EaseInOut((u - 0.7f) / 0.3f));
     }
-    dy_face += -S(3) * Wave(now, 600) * pose.bob_amt;  // bob .6s
+    face_dy += -S(3) * Wave(now, 600) * pose.bob_amt;  // bob .6s
 
-    // Inclinación: rotación de -3 grados alrededor del centro, aplicada a cada elemento
-    // (más barato que rotar toda la capa).
-    const float k = kTiltSin * pose.tilt;
-    auto tx = [&](float cx, float cy) { return cx + (cy - kCenter) * k; };
-    auto ty = [&](float cx, float cy) { return cy - (cx - kCenter) * k + dy_face; };
+    if (pose.shake_amt > 0.01f) {
+        // keyframes shake .22s: (0,0,0) (-9,3,-5) (8,-3,5) (-8,2,-4) (9,-2,4) (0,0,0)
+        static const float kX[] = {0, -9, 8, -8, 9, 0};
+        static const float kY[] = {0, 3, -3, 2, -2, 0};
+        static const float kR[] = {0, -5, 5, -4, 4, 0};
+        float u = (now % 220) / 220.0f * 5.0f;
+        int seg = std::min(4, static_cast<int>(u));
+        float su = u - seg;
+        face_dx += S(Lerp(kX[seg], kX[seg + 1], su)) * pose.shake_amt;
+        face_dy += S(Lerp(kY[seg], kY[seg + 1], su)) * pose.shake_amt;
+        angle += Lerp(kR[seg], kR[seg + 1], su) * pose.shake_amt;
+    }
+    if (pose.sway_amt > 0.01f) {
+        // keyframes sway 1.8s: translateX(-7) rotate(-8) <-> translateX(7) rotate(8)
+        float s = -cosf(2.0f * kPi * (now % 1800) / 1800.0f);
+        face_dx += S(7) * s * pose.sway_amt;
+        angle += 8.0f * s * pose.sway_amt;
+    }
 
-    // Ojos (hablando: se achican y agrandan desde arriba, sq2 1.3s 56 -> 44 px)
+    const float ca = cosf(angle * kDeg), sa = sinf(angle * kDeg);
+    auto tx = [&](float x, float y) {
+        return kCenter + (x - kCenter) * ca - (y - kCenter) * sa + face_dx;
+    };
+    auto ty = [&](float x, float y) {
+        return kCenter + (x - kCenter) * sa + (y - kCenter) * ca + face_dy;
+    };
+
+    // Ojos (hablando: se achican y agrandan desde arriba, 56 -> 44 px)
     const float eye_w = std::max(2.0f, pose.eye_w);
     const float eye_h = std::max(2.0f, pose.eye_h - S(12) * Wave(now, 2000) * pose.squash_amt);
     const float eye_cy = pose.eye_top + eye_h / 2.0f;
@@ -511,12 +626,24 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         PlaceCenter(arc_eye_[i], tx(acx, acy), ty(acx, acy), kArcEyeD, kArcEyeD);
         SetOpa(arc_eye_[i], pose.arc_opa);
 
+        // Espirales (mareado): el anillo grande gira (.9s) y el chico al revés (.6s)
+        if (pose.spiral_opa > 0.01f) {
+            float scx = i == 0 ? kEyeLeftEdge + kSpiralD / 2.0f : kEyeRightEdge - kSpiralD / 2.0f;
+            float scy = kSpiralTop + kSpiralD / 2.0f;
+            PlaceCenter(spiral_out_[i], tx(scx, scy), ty(scx, scy), kSpiralD, kSpiralD);
+            PlaceCenter(spiral_in_[i], tx(scx, scy), ty(scx, scy), kSpiralInD, kSpiralInD);
+            SetArcRotation(spiral_out_[i], 360.0f * (now % 900) / 900.0f);
+            SetArcRotation(spiral_in_[i], -360.0f * (now % 600) / 600.0f);
+        }
+        SetOpa(spiral_out_[i], pose.spiral_opa);
+        SetOpa(spiral_in_[i], pose.spiral_opa);
+
         // Cejas (hablando: suben y bajan, bw 1.2s alternate)
         float wave = -S(4) * Wave(now, 2400) * pose.brow_wave_amt;
         float bcx = i == 0 ? kBrowLeftEdge + kBrowW / 2.0f : kBrowRightEdge - kBrowW / 2.0f;
         float bcy = pose.brow_y + kBrowH / 2.0f + (i == 0 ? pose.brow_l_dy : pose.brow_r_dy) + wave;
         PlaceCenter(brow_[i], tx(bcx, bcy), ty(bcx, bcy), kBrowW, kBrowH);
-        SetRotation(brow_[i], i == 0 ? pose.brow_l_rot : 0);
+        SetRotation(brow_[i], (i == 0 ? pose.brow_l_rot : pose.brow_r_rot) + angle);
         SetOpa(brow_[i], pose.brow_opa);
 
         // Cachetes
@@ -526,7 +653,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         SetOpa(cheek_[i], pose.cheek_opa);
     }
 
-    // Boca (hablando: keyframes "talk" de .9s)
+    // Boca (hablando: keyframes "talk" de .9s; mareado: "qz" de 1.1s)
     {
         static const float kT[] = {0.0f, 0.15f, 0.30f, 0.48f, 0.64f, 0.80f, 1.0f};
         static const float kW[] = {36, 24, 34, 18, 30, 22, 36};
@@ -539,6 +666,9 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float th = S(Lerp(kH[seg], kH[seg + 1], su));
         float mw = Lerp(pose.mouth_w, tw, pose.talk_amt);
         float mh = Lerp(pose.mouth_h, th, pose.talk_amt);
+        float q = Wave(now, 1100) * pose.wobble_amt;  // qz: 50% -> 28x14, redonda
+        mw += S(6) * q;
+        mh += S(4) * q;
         float mcy = kMouthBottom - mh / 2.0f;
         PlaceCenter(mouth_, tx(kCenter, mcy), ty(kCenter, mcy), mw, mh);
         SetRadius(mouth_, std::min(mw, mh) / 2.0f);
@@ -578,8 +708,9 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         }
         float h = Lerp(kEqMinH, kEqMaxH, Wave(now, 800, kEqDelays[i]));
         float cx = kCenter - eq_total / 2.0f + i * (kEqBarW + kEqGap) + kEqBarW / 2.0f;
-        float cy = kEqBottom - h / 2.0f;
-        PlaceCenter(eq_[i], tx(cx, kEqBottom), cy - (cx - kCenter) * k + dy_face, kEqBarW, h);
+        // Anclada abajo: se rota el pie de la barra y se sube media altura.
+        float bx = tx(cx, kEqBottom), by = ty(cx, kEqBottom);
+        PlaceCenter(eq_[i], bx, by - h / 2.0f, kEqBarW, h);
         SetOpa(eq_[i], pose.eq_opa);
     }
 
@@ -598,11 +729,25 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         SetOpa(dots_[i], pose.dots_opa);
     }
 
+    // Estrellitas de "mareado": giran alrededor de la cabeza (spin 2s), a 120° entre sí.
+    for (int i = 0; i < 3; i++) {
+        if (pose.star_opa <= 0.01f) {
+            SetOpa(stars_[i], 0);
+            continue;
+        }
+        float a = (360.0f * (now % 2000) / 2000.0f + 120.0f * i) * kDeg;
+        // Órbita achatada por encima de la cabeza, como en los dibujos animados.
+        float sx = kCenter + kStarOrbit * 0.75f * cosf(a) + face_dx;
+        float sy = 22.0f + 12.0f * sinf(a) + face_dy;
+        lv_obj_set_pos(stars_[i], Px(sx - kStarSize * 0.36f), Px(sy - kStarSize * 0.36f));
+        SetOpa(stars_[i], pose.star_opa);
+    }
+
     // Anillo "ping" al despertar: crece de 1 a 1.4 y se desvanece en .8 s.
     if (wake_since_ != 0 && since_wake < kPingMs) {
         float u = since_wake / static_cast<float>(kPingMs);
         float size = Lerp(S(150), S(150) * 1.4f, EaseIn(u) * 0.5f + u * 0.5f);
-        PlaceCenter(ring_, kCenter, kCenter + dy_face, size, size);
+        PlaceCenter(ring_, kCenter, kCenter + face_dy, size, size);
         SetOpa(ring_, 0.9f * (1.0f - u));
     } else {
         SetOpa(ring_, 0);

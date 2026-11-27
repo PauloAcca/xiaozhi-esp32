@@ -2,6 +2,7 @@
 #include "codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
 #include "face_display.h"
+#include "shake_detector.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
@@ -59,6 +60,7 @@ private:
     CustomButton volume_down_button_;
     i2c_master_bus_handle_t i2c_bus_;
     LcdDisplay* display_;
+    ShakeDetector* shake_detector_ = nullptr;
     PowerManager* power_manager_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
 
@@ -297,7 +299,19 @@ public:
         InitializeTouch();
         InitializeButtons();
         InitializeTools();
+        InitializeShakeDetector();
         GetBacklight()->RestoreBrightness();
+    }
+
+    // Sacudir el cubo (IMU QMI8658): cara agitada y después mareada; despierta la pantalla.
+    void InitializeShakeDetector() {
+        shake_detector_ = new ShakeDetector(i2c_bus_, [this]() {
+            static_cast<FaceDisplay*>(display_)->OnShake();
+            if (power_save_timer_ != nullptr) {
+                power_save_timer_->WakeUp();
+            }
+        });
+        shake_detector_->Start();
     }
 
     virtual AudioCodec* GetAudioCodec() override {
