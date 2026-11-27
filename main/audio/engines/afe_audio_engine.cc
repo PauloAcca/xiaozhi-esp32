@@ -274,8 +274,21 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     if ((bits & kWakeWordEnabled) && !(bits & kVoiceProcessingEnabled)) {
         constexpr int kIdleWakeGain = 8;  // +18 dB (el micrófono queda en 30 dB de hardware)
         const int channels = codec_->input_channels();
-        const int mic_channels = channels - (codec_->input_reference() ? 1 : 0);
-        for (size_t i = 0; i < data.size(); i += channels) {
+        const bool has_ref = codec_->input_reference();
+        const int mic_channels = channels - (has_ref ? 1 : 0);
+        // Si el parlante está sonando (canal de referencia con señal), no amplificar:
+        // solo subiría el eco de la propia voz del cubo que escucha el detector.
+        bool speaker_active = false;
+        if (has_ref && channels > 0) {
+            int64_t acc = 0;
+            size_t frames = 0;
+            for (size_t i = channels - 1; i < data.size(); i += channels) {
+                acc += static_cast<int64_t>(data[i]) * data[i];
+                frames++;
+            }
+            speaker_active = frames > 0 && acc / static_cast<int64_t>(frames) > 100 * 100;
+        }
+        for (size_t i = 0; !speaker_active && i < data.size(); i += channels) {
             for (int c = 0; c < mic_channels; c++) {
                 int v = data[i + c] * kIdleWakeGain;
                 data[i + c] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));

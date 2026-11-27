@@ -2,9 +2,11 @@
 
 #include "application.h"
 #include "display/lvgl_display/lvgl_theme.h"
+#include "lip_sync.h"
 
 #include <esp_log.h>
 #include <esp_random.h>
+#include <esp_timer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -28,6 +30,7 @@ constexpr uint32_t kColorPupilRim = 0x3fa97b;
 constexpr uint32_t kColorAccent = 0xffb26b;
 constexpr uint32_t kColorCheek = 0xff9bb5;
 constexpr uint32_t kColorStar = 0xffd25a;
+constexpr uint32_t kColorTear = 0x7cc8ff;
 
 constexpr float kEyeLeftEdge = S(36);             // .e2.l { left: 36px }
 constexpr float kEyeRightEdge = kScreen - S(36);  // .e2.r { right: 36px }
@@ -45,12 +48,17 @@ constexpr float kSmileD = S(36);
 constexpr float kSpiralD = S(36), kSpiralTop = S(58);  // mareado: espiral de 36 px, top 58
 constexpr float kSpiralInD = S(18);
 constexpr float kStarSize = 14, kStarOrbit = 96;      // estrellitas dentro de la pantalla
+constexpr float kFrownD = S(30);                      // triste: arco ∩ de 30 px
+constexpr float kTearW = S(7), kTearH = S(11), kTearFall = S(40);
+constexpr uint32_t kTearMs = 1400;
 
 constexpr uint32_t kGeomMs = 380;    // transición de forma, con rebote
 constexpr uint32_t kFadeMs = 300;    // aparición/desaparición de detalles
 constexpr uint32_t kWakeMs = 700;    // despertar: animación "pop" del CSS
 constexpr uint32_t kPingMs = 800;    // anillo que se expande al despertar
-constexpr uint32_t kEmotionMs = 2500;
+constexpr uint32_t kEmotionMs = 2500;   // mínimo que se ve una emoción
+constexpr uint32_t kLingerMs = 1500;    // al terminar de hablar, la emoción se queda un poco
+constexpr uint32_t kDwellMs = 2500;     // una emoción no cambia a otra antes de esto (sin tics)
 constexpr uint32_t kAgitatedMs = 1300;  // shake(): agitado 1300 ms...
 constexpr uint32_t kDizzyMs = 3800;     // ...y mareado 3800 ms
 
@@ -126,7 +134,10 @@ int FaceForEmotion(const char* e) {
     for (auto n : kHappy) if (strcmp(e, n) == 0) return 5;  // FaceState::Happy
     for (auto n : kThink) if (strcmp(e, n) == 0) return 3;  // FaceState::Think
     for (auto n : kWake) if (strcmp(e, n) == 0) return 1;   // FaceState::Wake
-    return -1;  // neutral, sleepy, sad, crying, angry
+    if (strcmp(e, "sad") == 0) return 8;                     // FaceState::Sad
+    if (strcmp(e, "crying") == 0) return 9;                  // FaceState::Cry
+    if (strcmp(e, "angry") == 0) return 10;                  // FaceState::Angry
+    return -1;  // neutral y sleepy: la cara del estado
 }
 
 }  // namespace
@@ -234,12 +245,22 @@ void FaceDisplay::SetupUI() {
         spiral_out_[i] = MakeArc(face_, 225, 135, S(4));
         spiral_in_[i] = MakeArc(face_, 45, 315, S(3));
 
+        // Párpado negro en diagonal (enojado): tapa la parte de adentro del ojo
+        lids_[i] = MakeBox(face_, 0x000000);
+        lv_obj_add_flag(lids_[i], LV_OBJ_FLAG_HIDDEN);
+
+        // Lágrima celeste (llorando)
+        tears_[i] = MakeBox(face_, kColorTear);
+        lv_obj_set_style_radius(tears_[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_add_flag(tears_[i], LV_OBJ_FLAG_HIDDEN);
+
         brow_[i] = MakeBox(face_, kColorEye);
         lv_obj_set_style_radius(brow_[i], LV_RADIUS_CIRCLE, 0);
     }
 
     mouth_ = MakeBox(face_, kColorEye);
-    smile_ = MakeArc(face_, 0, 180, S(5));  // U
+    smile_ = MakeArc(face_, 0, 180, S(5));    // U
+    frown_ = MakeArc(face_, 180, 360, S(5));  // ∩
 
     // "zZ" naranja de dormido. Fuente compilada en el firmware: la fuente del tema se
     // reemplaza (y se libera) al cargar los assets, así que no se puede guardar su puntero.
@@ -283,8 +304,36 @@ bool FaceDisplay::SetEmotion(const char* emotion) {
         return false;
     }
     int face = FaceForEmotion(emotion);
-    emotion_face_.store(face);
-    emotion_until_.store(face >= 0 ? lv_tick_get() + kEmotionMs : 0);
+    if (strcmp(emotion, "neutral") != 0) {
+        ESP_LOGI(TAG, "Emotion: %s -> face %d", emotion, face);
+    }
+    uint32_t now = lv_tick_get();
+    if (face >= 0) {
+        // Llega al principio de cada respuesta: dura toda la respuesta (y al menos 2,5 s).
+        // A veces llegan varias seguidas (contento, sorprendido, contento en medio segundo):
+        // si la actual es reciente, la nueva espera su turno y se queda la última.
+        int cur = emotion_face_.load();
+        bool recent = cur >= 0 && now - emotion_set_at_.load() < kDwellMs;
+        if (cur == face) {
+            pending_face_.store(-1);
+        } else if (recent) {
+            pending_face_.store(face);
+        } else {
+            emotion_face_.store(face);
+            emotion_set_at_.store(now);
+            pending_face_.store(-1);
+        }
+        emotion_until_.store(now + kEmotionMs);
+        emotion_hold_.store(true);
+    } else if (emotion_face_.load() >= 0) {
+        // "neutral" (lo manda la app al cambiar de estado): no cortar de golpe,
+        // la expresión se queda un momento y vuelve suave a la cara normal.
+        emotion_hold_.store(false);
+        uint32_t until = emotion_until_.load();
+        if (static_cast<int32_t>(until - (now + kLingerMs)) < 0) {
+            emotion_until_.store(now + kLingerMs);
+        }
+    }
     return true;  // nunca se dibuja el emoji original
 }
 
@@ -357,11 +406,11 @@ FaceDisplay::Pose FaceDisplay::PoseFor(FaceState state) {
             break;
         case FaceState::Speak:  // ojos que se achican, boca que habla, cachetes
             p.brow_opa = 0.8f;
-            p.brow_wave_amt = 1;
+            p.brow_wave_amt = 0.15f;  // casi todo el movimiento lo da el énfasis de la voz
             p.cheek_opa = 0.4f;
             p.mouth_opa = 1;
             p.talk_amt = 1;
-            p.squash_amt = 1;
+            p.squash_amt = 0.3f;
             // Sin rebote de toda la cara: obligaba a redibujar casi toda la pantalla en cada
             // cuadro mientras se reproduce el audio.
             p.bob_amt = 0;
@@ -406,6 +455,43 @@ FaceDisplay::Pose FaceDisplay::PoseFor(FaceState state) {
             p.sway_amt = 1;
             p.star_opa = 1;
             break;
+        case FaceState::Sad:  // ojos más chicos y bajos, mirada abajo, cejas preocupadas, ∩
+            p.eye_h = S(46);
+            p.eye_top = S(58);
+            p.pupil_dy = S(8);
+            p.brow_y = S(30);
+            p.brow_l_rot = -16;  // punta de adentro levantada
+            p.brow_r_rot = 16;
+            p.brow_opa = 0.9f;
+            p.frown_opa = 1;
+            break;
+        case FaceState::Cry:  // como triste, más entrecerrado, lágrimas y sollozo
+            p.eye_h = S(38);
+            p.eye_top = S(60);
+            p.pupil_dy = S(6);
+            p.brow_y = S(30);
+            p.brow_l_rot = -20;
+            p.brow_r_rot = 20;
+            p.brow_opa = 0.9f;
+            p.frown_opa = 1;
+            p.tear_opa = 1;
+            p.bob_amt = 0.6f;  // sollozo
+            break;
+        case FaceState::Angry:  // párpado en diagonal, cejas en "V", boca apretada
+            p.eye_h = S(46);
+            p.eye_top = S(54);
+            p.pupil = S(20);
+            p.pupil_dy = S(4);
+            p.lid_opa = 1;
+            p.lid_rot = 18;
+            p.brow_y = S(34);
+            p.brow_l_rot = 22;   // punta de adentro hacia abajo
+            p.brow_r_rot = -22;
+            p.brow_opa = 0.95f;
+            p.mouth_w = S(24);
+            p.mouth_h = S(6);
+            p.mouth_opa = 1;
+            break;
     }
     return p;
 }
@@ -445,13 +531,45 @@ FaceDisplay::Pose FaceDisplay::Blend(const Pose& a, const Pose& b, float g, floa
     p.shake_amt = Lerp(a.shake_amt, b.shake_amt, f);
     p.sway_amt = Lerp(a.sway_amt, b.sway_amt, f);
     p.wobble_amt = Lerp(a.wobble_amt, b.wobble_amt, f);
+    p.pupil_dy = Lerp(a.pupil_dy, b.pupil_dy, g);
+    p.lid_rot = Lerp(a.lid_rot, b.lid_rot, Clamp01(g));
+    p.frown_opa = Lerp(a.frown_opa, b.frown_opa, f);
+    p.tear_opa = Lerp(a.tear_opa, b.tear_opa, f);
+    p.lid_opa = Lerp(a.lid_opa, b.lid_opa, f);
+    return p;
+}
+
+FaceDisplay::Pose FaceDisplay::TalkOverlay(const Pose& base, FaceState state) {
+    Pose p = base;
+    // Cuánto abre la boca al hablar según la emoción.
+    float amount = 0.9f;
+    switch (state) {
+        case FaceState::Happy: amount = 1.0f; break;
+        case FaceState::Angry: amount = 1.0f; break;
+        case FaceState::Sad: amount = 0.55f; break;
+        case FaceState::Cry: amount = 0.65f; break;
+        case FaceState::Think: amount = 0.75f; break;
+        default: break;
+    }
+    p.mouth_opa = 1;
+    p.talk_amt = amount;
+    p.smile_opa = 0;   // la boca que habla reemplaza a la sonrisa / al arco triste
+    p.frown_opa = 0;
+    p.brow_wave_amt = std::max(p.brow_wave_amt, 0.1f);  // el resto lo da el énfasis
     return p;
 }
 
 FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
     DeviceState ds = Application::GetInstance().GetDeviceState();
+    bool left_speaking = last_ds_ == kDeviceStateSpeaking && ds != kDeviceStateSpeaking;
+    last_ds_ = ds;
     if (ds != kDeviceStateListening) {
         user_spoke_.store(false);
+    }
+    if (left_speaking && emotion_hold_.load()) {
+        // Terminó la respuesta: la expresión se queda un momento y después se relaja.
+        emotion_hold_.store(false);
+        emotion_until_.store(now + kLingerMs);
     }
 
     // Sacudida: agitado y después mareado, por encima de cualquier otro estado.
@@ -473,6 +591,7 @@ FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
         was_asleep_ = true;
         wake_until_ = 0;
         emotion_face_.store(-1);
+        pending_face_.store(-1);
         return FaceState::Sleep;
     }
     if (was_asleep_) {  // acaba de despertar ("Jarvis")
@@ -484,9 +603,19 @@ FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
         return FaceState::Wake;
     }
 
+    int pending = pending_face_.load();
+    if (pending >= 0 && now - emotion_set_at_.load() >= kDwellMs) {
+        emotion_face_.store(pending);
+        emotion_set_at_.store(now);
+        pending_face_.store(-1);
+    }
+
     int emo = emotion_face_.load();
-    if (emo >= 0 && static_cast<int32_t>(emotion_until_.load() - now) > 0) {
-        return static_cast<FaceState>(emo);
+    if (emo >= 0) {
+        bool held = emotion_hold_.load() && ds == kDeviceStateSpeaking;
+        if (held || static_cast<int32_t>(emotion_until_.load() - now) > 0) {
+            return static_cast<FaceState>(emo);
+        }
     }
 
     switch (ds) {
@@ -509,13 +638,6 @@ void FaceDisplay::EnterState(FaceState state, uint32_t now) {
     blink_until_ = 0;
     double_blink_at_ = 0;
     next_blink_ = now + 1500 + esp_random() % 2000;
-    // Mientras reproduce audio, o mientras se mueve toda la cara (agitado/mareado),
-    // menos cuadros por segundo (20 en lugar de 30).
-    if (timer_ != nullptr) {
-        bool heavy = state == FaceState::Speak || state == FaceState::Agitated ||
-                     state == FaceState::Dizzy;
-        lv_timer_set_period(timer_, heavy ? 50 : 33);
-    }
     if (state == FaceState::Dizzy) {
         // Globito del HTML: una frase al azar como aviso arriba (mutex de LVGL recursivo).
         ShowNotification(kDizzyPhrases[esp_random() % 4], kDizzyMs);
@@ -531,12 +653,99 @@ void FaceDisplay::Tick() {
     float fade_t = Clamp01(elapsed / static_cast<float>(kFadeMs));
     current_ = Blend(from_, PoseFor(state_), geom_t, fade_t);
 
-    // Parpadeo irregular (no dormido, contento, agitado ni mareado).
+    // Hablar con la expresión puesta: si el cubo está hablando y la cara es una emoción
+    // (no la de "hablando" común ni agitado/mareado), la boca se mueve con esa expresión.
+    // talk_mix_ se acerca suave a su objetivo (~150 ms) para que no salte de golpe.
+    bool emotional = state_ != FaceState::Speak && state_ != FaceState::Sleep &&
+                     state_ != FaceState::Listen && state_ != FaceState::Agitated &&
+                     state_ != FaceState::Dizzy;
+    float want_talk = (emotional && last_ds_ == kDeviceStateSpeaking) ? 1.0f : 0.0f;
+    talk_mix_ += (want_talk - talk_mix_) * 0.3f;
+    if (talk_mix_ > 0.01f) {
+        current_ = Blend(current_, TalkOverlay(current_, state_), talk_mix_, talk_mix_);
+    }
+
+    // Boca sincronizada con el audio: nivel medido en el codec cada 20 ms. Abre rápido y
+    // cierra un poco más lento para que no tiemble; sin audio reciente, se cierra.
+    float raw = 0;
+    if (esp_timer_get_time() - lip_sync::updated_us.load() < 120 * 1000) {
+        raw = lip_sync::open.load();
+    }
+    mouth_env_ += (raw - mouth_env_) * (raw > mouth_env_ ? 0.65f : 0.35f);
+
+    // Énfasis: cuando la voz sube de golpe por encima de su promedio (palabra acentuada).
+    bool talking = last_ds_ == kDeviceStateSpeaking;
+
+    // Mientras reproduce audio (con cualquier cara) o mientras se mueve toda la cara
+    // (agitado/mareado/llorando): 20 fps. El resto: 30 fps.
+    uint32_t want_period = (talking || state_ == FaceState::Agitated ||
+                            state_ == FaceState::Dizzy || state_ == FaceState::Cry) ? 50 : 33;
+    if (want_period != period_) {
+        lv_timer_set_period(timer_, want_period);
+        period_ = want_period;
+    }
+    speech_slow_ += (mouth_env_ - speech_slow_) * 0.06f;
+    if (talking && mouth_env_ - speech_slow_ > 0.16f && now - last_emph_ > 320) {
+        emph_ = 1.0f;
+        last_emph_ = now;
+    }
+    emph_ *= 0.86f;
+
+    // Pausas al hablar (fin de frase): ahí la gente parpadea.
+    if (talking && mouth_env_ < 0.08f) {
+        if (quiet_since_ == 0) quiet_since_ = now;
+    } else {
+        quiet_since_ = 0;
+    }
+    bool pause_blink = quiet_since_ != 0 && now - quiet_since_ > 280 && now - last_blink_ > 1500;
+
+    // Cuánta "vida" (cabeza y mirada que se mueven): nada dormido o en las caras con
+    // movimiento propio, la mitad escuchando, completa hablando.
+    bool still = state_ == FaceState::Sleep || state_ == FaceState::Agitated ||
+                 state_ == FaceState::Dizzy || state_ == FaceState::Wake;
+    float alive_target = still ? 0.0f : (talking ? 1.0f : 0.5f);
+    alive_ += (alive_target - alive_) * 0.08f;
+
+    // Mirada: saltitos rápidos (sacadas). Casi siempre a vos; a veces a un costado o
+    // arriba (como recordando). Triste mira más abajo; enojado te mira fijo.
+    if (now >= next_gaze_) {
+        uint32_t r = esp_random() % 10;
+        float jx = ((esp_random() % 100) / 100.0f - 0.5f) * S(3);
+        float jy = ((esp_random() % 100) / 100.0f - 0.5f) * S(2);
+        if (r < 6 || state_ == FaceState::Angry) {
+            gaze_tx_ = jx;
+            gaze_ty_ = jy;
+        } else if (r < 8) {
+            gaze_tx_ = (esp_random() % 2 ? 1 : -1) * S(6);
+            gaze_ty_ = jy;
+        } else if (r < 9) {
+            gaze_tx_ = (esp_random() % 2 ? 1 : -1) * S(4);
+            gaze_ty_ = -S(4);
+        } else {
+            gaze_tx_ = jx;
+            gaze_ty_ = S(3);
+        }
+        if (state_ == FaceState::Sad || state_ == FaceState::Cry) {
+            gaze_ty_ += S(3);
+        }
+        next_gaze_ = now + (talking ? 600 : 1000) + esp_random() % (talking ? 1700 : 2500);
+    }
+    gaze_x_ += (gaze_tx_ - gaze_x_) * 0.45f;
+    gaze_y_ += (gaze_ty_ - gaze_y_) * 0.45f;
+
+    // Parpadeo irregular (no dormido, contento, agitado ni mareado), y también en las pausas.
     float blink = 1.0f;
     bool can_blink = state_ != FaceState::Sleep && state_ != FaceState::Happy &&
                      state_ != FaceState::Agitated && state_ != FaceState::Dizzy;
     if (can_blink) {
+        if (pause_blink && esp_random() % 10 < 6) {
+            next_blink_ = now;
+        }
+        if (pause_blink) {
+            last_blink_ = now;  // una sola chance por pausa
+        }
         if (now >= next_blink_) {
+            last_blink_ = now;
             blink_until_ = now + 110;
             double_blink_at_ = (esp_random() % 4 == 0) ? now + 260 : 0;
             next_blink_ = now + 1800 + esp_random() % 2800;
@@ -587,6 +796,18 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         angle += 8.0f * s * pose.sway_amt;
     }
 
+    // Cabeza viva: balanceo lento con frecuencias que no se repiten igual. Solo cuando NO
+    // está reproduciendo audio (escuchando, o con la emoción después de hablar): mover la
+    // cabeza obliga a redibujar toda la cara, y mientras habla eso entrecortaba el audio.
+    const float e = emph_ * alive_;
+    head_amt_ += ((last_ds_ == kDeviceStateSpeaking ? 0.0f : alive_) - head_amt_) * 0.05f;
+    if (head_amt_ > 0.02f) {
+        float t = now / 1000.0f;
+        angle += head_amt_ * (1.3f * sinf(t * 0.83f) + 0.6f * sinf(t * 2.1f + 1.3f));
+        face_dx += head_amt_ * S(2.2f) * sinf(t * 0.61f + 0.5f);
+        face_dy += head_amt_ * S(1.5f) * sinf(t * 1.27f);
+    }
+
     const float ca = cosf(angle * kDeg), sa = sinf(angle * kDeg);
     auto tx = [&](float x, float y) {
         return kCenter + (x - kCenter) * ca - (y - kCenter) * sa + face_dx;
@@ -597,7 +818,9 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
 
     // Ojos (hablando: se achican y agrandan desde arriba, 56 -> 44 px)
     const float eye_w = std::max(2.0f, pose.eye_w);
-    const float eye_h = std::max(2.0f, pose.eye_h - S(12) * Wave(now, 2000) * pose.squash_amt);
+    // Al acentuar una palabra los ojos se achinan apenas (como al sonreír con la mirada).
+    const float eye_h = std::max(2.0f, (pose.eye_h - S(12) * Wave(now, 2000) * pose.squash_amt) *
+                                           (1.0f - 0.12f * e));
     const float eye_cy = pose.eye_top + eye_h / 2.0f;
     const float shown_h = std::max(2.0f, eye_h * blink);
     const float eye_cx[2] = {kEyeLeftEdge + eye_w / 2.0f, kEyeRightEdge - eye_w / 2.0f};
@@ -605,8 +828,10 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
     // Pupilas que miran de lado a lado (look 2.4s alternate: -9 <-> +9, y -9)
     float look_u = (now % 4800) / 2400.0f;
     float look_x = Lerp(-S(9), S(9), EaseInOut(look_u <= 1.0f ? look_u : 2.0f - look_u));
-    float look_dx = look_x * pose.look_amt;
-    float look_dy = -S(9) * pose.look_amt;
+    // Mirada viva (sacadas) sumada; en "pensando" manda la animación propia.
+    float gaze_w = alive_ * (1.0f - pose.look_amt);
+    float look_dx = look_x * pose.look_amt + gaze_x_ * gaze_w;
+    float look_dy = -S(9) * pose.look_amt + gaze_y_ * gaze_w;
 
     for (int i = 0; i < 2; i++) {
         PlaceCenter(eye_[i], tx(eye_cx[i], eye_cy), ty(eye_cx[i], eye_cy), eye_w, shown_h);
@@ -615,7 +840,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
 
         float pd = std::max(2.0f, pose.pupil);
         float pcx = eye_w / 2.0f + look_dx;
-        float pcy = shown_h * 0.42f + look_dy * blink;
+        float pcy = shown_h * 0.42f + (look_dy + pose.pupil_dy) * blink;
         lv_obj_set_size(pupil_[i], Px(pd), Px(pd));
         lv_obj_set_pos(pupil_[i], Px(pcx - pd / 2.0f), Px(pcy - pd / 2.0f));
         SetOpa(pupil_[i], pose.pupil_opa);
@@ -640,10 +865,24 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
 
         // Cejas (hablando: suben y bajan, bw 1.2s alternate)
         float wave = -S(4) * Wave(now, 2400) * pose.brow_wave_amt;
+        // Énfasis en las cejas: suben al acentuar; enojado las baja más; triste levanta
+        // la punta de adentro.
+        float emph_dy = -S(5) * e;
+        float emph_rot = 0;
+        if (state_ == FaceState::Angry) {
+            emph_dy = S(2.5f) * e;
+            emph_rot = (i == 0 ? 6.0f : -6.0f) * e;
+        } else if (state_ == FaceState::Sad || state_ == FaceState::Cry) {
+            emph_dy = -S(3) * e;
+            emph_rot = (i == 0 ? -8.0f : 8.0f) * e;
+        }
+        // Las cejas acompañan un poco la mirada hacia arriba
+        emph_dy += std::min(0.0f, gaze_y_ * gaze_w) * 0.5f;
         float bcx = i == 0 ? kBrowLeftEdge + kBrowW / 2.0f : kBrowRightEdge - kBrowW / 2.0f;
-        float bcy = pose.brow_y + kBrowH / 2.0f + (i == 0 ? pose.brow_l_dy : pose.brow_r_dy) + wave;
+        float bcy = pose.brow_y + kBrowH / 2.0f + (i == 0 ? pose.brow_l_dy : pose.brow_r_dy) + wave +
+                    emph_dy;
         PlaceCenter(brow_[i], tx(bcx, bcy), ty(bcx, bcy), kBrowW, kBrowH);
-        SetRotation(brow_[i], (i == 0 ? pose.brow_l_rot : pose.brow_r_rot) + angle);
+        SetRotation(brow_[i], (i == 0 ? pose.brow_l_rot : pose.brow_r_rot) + emph_rot + angle);
         SetOpa(brow_[i], pose.brow_opa);
 
         // Cachetes
@@ -651,19 +890,37 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float ccy = kCheekTop + kCheekH / 2.0f;
         PlaceCenter(cheek_[i], tx(ccx, ccy), ty(ccx, ccy), kCheekW, kCheekH);
         SetOpa(cheek_[i], pose.cheek_opa);
+
+        // Párpado (enojado): rectángulo negro girado que corta la parte de adentro del ojo.
+        if (pose.lid_opa > 0.01f) {
+            float inner = i == 0 ? 1.0f : -1.0f;
+            float lcx = eye_cx[i] + inner * S(6);
+            float lcy = pose.eye_top - S(6);
+            PlaceCenter(lids_[i], tx(lcx, lcy), ty(lcx, lcy), eye_w + S(16), S(24));
+            SetRotation(lids_[i], inner * pose.lid_rot + angle);
+        }
+        SetOpa(lids_[i], pose.lid_opa);
+
+        // Lágrima (llorando): cae desde el borde de adentro del ojo y se desvanece.
+        if (pose.tear_opa > 0.01f) {
+            float u = ((now + i * (kTearMs / 2)) % kTearMs) / static_cast<float>(kTearMs);
+            float tcx = eye_cx[i] + (i == 0 ? S(8) : -S(8));
+            float tcy = pose.eye_top + eye_h - S(4) + kTearFall * EaseIn(u);
+            float o = u < 0.15f ? u / 0.15f : (u > 0.7f ? (1.0f - u) / 0.3f : 1.0f);
+            PlaceCenter(tears_[i], tx(tcx, tcy), ty(tcx, tcy), kTearW, kTearH);
+            SetOpa(tears_[i], o * pose.tear_opa);
+        } else {
+            SetOpa(tears_[i], 0);
+        }
     }
 
-    // Boca (hablando: keyframes "talk" de .9s; mareado: "qz" de 1.1s)
+    // Boca (hablando: sigue el volumen real del audio; mareado: "qz" de 1.1s).
+    // Abierta = más alta y angosta (vocal fuerte); casi cerrada = ancha y baja. Un vaivén
+    // lento del ancho evita que todas las sílabas se vean iguales.
     {
-        static const float kT[] = {0.0f, 0.15f, 0.30f, 0.48f, 0.64f, 0.80f, 1.0f};
-        static const float kW[] = {36, 24, 34, 18, 30, 22, 36};
-        static const float kH[] = {8, 22, 10, 24, 14, 20, 8};
-        float u = (now % 900) / 900.0f;
-        int seg = 0;
-        while (seg < 5 && u > kT[seg + 1]) seg++;
-        float su = EaseInOut((u - kT[seg]) / (kT[seg + 1] - kT[seg]));
-        float tw = S(Lerp(kW[seg], kW[seg + 1], su));
-        float th = S(Lerp(kH[seg], kH[seg + 1], su));
+        float env = mouth_env_;
+        float th = S(Lerp(6, 24, env));
+        float tw = S(Lerp(32, 20, env)) + S(4) * sinf(now * 0.0047f) * env;
         float mw = Lerp(pose.mouth_w, tw, pose.talk_amt);
         float mh = Lerp(pose.mouth_h, th, pose.talk_amt);
         float q = Wave(now, 1100) * pose.wobble_amt;  // qz: 50% -> 28x14, redonda
@@ -678,6 +935,11 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float scy = kMouthBottom - kSmileD / 2.0f;
         PlaceCenter(smile_, tx(kCenter, scy), ty(kCenter, scy), kSmileD, kSmileD);
         SetOpa(smile_, pose.smile_opa);
+
+        // Boca triste ∩: mitad de arriba de un círculo de 30 px, apoyada abajo
+        float fcy = kMouthBottom - S(2);
+        PlaceCenter(frown_, tx(kCenter, fcy), ty(kCenter, fcy), kFrownD, kFrownD);
+        SetOpa(frown_, pose.frown_opa);
     }
 
     // "zZ": suben flotando en 3 s, el segundo desfasado 1.5 s (keyframes zf del CSS).

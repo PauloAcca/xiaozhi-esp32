@@ -30,8 +30,56 @@
 
 #include "power_manager.h"
 #include "esp_ota_ops.h"
+#include "lip_sync.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
 
 #define TAG "waveshare_esp32_s3_touch_lcd_1_54"
+
+// Codec de la placa que además mide el volumen de lo que sale por el parlante, en tramos
+// de 20 ms, para que la boca de la cara siga lo que está diciendo.
+class LipSyncCodec : public BoxAudioCodec {
+public:
+    using BoxAudioCodec::BoxAudioCodec;
+
+    void OutputData(std::vector<int16_t>& data) override {
+        const size_t chunk = std::max(1, output_sample_rate() / 50);  // 20 ms
+        if (data.size() <= chunk) {
+            Measure(data.data(), data.size());
+            AudioCodec::OutputData(data);
+            return;
+        }
+        for (size_t off = 0; off < data.size(); off += chunk) {
+            size_t n = std::min(chunk, data.size() - off);
+            piece_.assign(data.begin() + off, data.begin() + off + n);
+            Measure(piece_.data(), n);
+            AudioCodec::OutputData(piece_);
+        }
+    }
+
+private:
+    std::vector<int16_t> piece_;
+
+    static void Measure(const int16_t* s, size_t n) {
+        if (n == 0) {
+            return;
+        }
+        float acc = 0;
+        for (size_t i = 0; i < n; i++) {
+            float v = s[i];
+            acc += v * v;
+        }
+        float rms = sqrtf(acc / n);
+        float db = rms > 1.0f ? 20.0f * log10f(rms / 32768.0f) : -90.0f;
+        // -45 dBFS o menos = boca cerrada, -15 dBFS o más = bien abierta
+        float open = (db + 45.0f) / 30.0f;
+        open = open < 0 ? 0 : (open > 1 ? 1 : open);
+        lip_sync::open.store(open);
+        lip_sync::updated_us.store(esp_timer_get_time());
+    }
+};
 
 class CustomButton: public Button{
 public:
@@ -315,7 +363,7 @@ public:
     }
 
     virtual AudioCodec* GetAudioCodec() override {
-       static BoxAudioCodec audio_codec(
+       static LipSyncCodec audio_codec(
             i2c_bus_, 
             AUDIO_INPUT_SAMPLE_RATE, 
             AUDIO_OUTPUT_SAMPLE_RATE,
