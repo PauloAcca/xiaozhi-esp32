@@ -268,6 +268,20 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     if ((xEventGroupGetBits(event_group_) & kAfeActive) == 0) {
         return;
     }
+    // Ganancia digital solo mientras se espera la wake word (sin procesamiento de voz activo):
+    // los micrófonos de esta placa entregan poca señal. No afecta la referencia de eco ni
+    // el audio que se envía al servidor.
+    if ((bits & kWakeWordEnabled) && !(bits & kVoiceProcessingEnabled)) {
+        constexpr int kIdleWakeGain = 4;  // +12 dB
+        const int channels = codec_->input_channels();
+        const int mic_channels = channels - (codec_->input_reference() ? 1 : 0);
+        for (size_t i = 0; i < data.size(); i += channels) {
+            for (int c = 0; c < mic_channels; c++) {
+                int v = data[i + c] * kIdleWakeGain;
+                data[i + c] = static_cast<int16_t>(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+            }
+        }
+    }
     input_buffer_.insert(input_buffer_.end(), data.begin(), data.end());
     size_t chunk_size = afe_iface_->get_feed_chunksize(afe_data_) * codec_->input_channels();
     while (input_buffer_.size() >= chunk_size) {

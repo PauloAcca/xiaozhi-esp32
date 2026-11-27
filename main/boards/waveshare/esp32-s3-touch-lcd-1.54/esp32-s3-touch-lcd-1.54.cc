@@ -311,8 +311,9 @@ public:
             AUDIO_I2S_GPIO_DIN,
             AUDIO_CODEC_PA_PIN, 
             AUDIO_CODEC_ES8311_ADDR, 
-            AUDIO_CODEC_ES7210_ADDR, 
-            true);
+            AUDIO_CODEC_ES7210_ADDR,
+            true,
+            37.5f);  // ganancia de micrófono ES7210 (default 30 dB) para mejorar la wake word
         return &audio_codec;
     }
 
