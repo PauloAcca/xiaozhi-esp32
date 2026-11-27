@@ -34,7 +34,7 @@ constexpr float kSensorXRight = -1.0f;  // medido: inclinar a la derecha sube ax
 
 // Penales
 constexpr int kShots = 5;
-constexpr float kGoalL = 54, kGoalR = 186, kGoalTop = 26, kGoalLine = 86;
+constexpr float kGoalL = 22, kGoalR = 218, kGoalTop = 18, kGoalLine = 96;  // arco grande
 constexpr float kBallStartY = 205;
 constexpr float kKeeperY = 58;
 constexpr float kKeeperScale = 0.36f;
@@ -76,6 +76,29 @@ lv_obj_t* Part(lv_obj_t* parent, uint32_t color, int radius) {
     lv_obj_set_style_radius(obj, radius, 0);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
     return obj;
+}
+
+// Selector: dos tarjetas
+constexpr float kCardW = 96, kCardH = 96, kCardY = 146;
+constexpr float kCardX[2] = {64, 176};
+constexpr uint32_t kCardBg = 0x161d25, kCardBgPressed = 0x1e2731, kCardBorder = 0x2a3540;
+constexpr uint32_t kAccent[2] = {0xff8a3c, 0x3ddc84};  // Embocala, Penales
+constexpr uint32_t kPickerTimeoutMs = 12000;
+constexpr uint32_t kPickOutMs = 380;
+
+void SetScale(lv_obj_t* obj, float scale) {
+    int v = Px(256 * scale);
+    if (lv_obj_get_style_transform_scale_x(obj, LV_PART_MAIN) != v) {
+        lv_obj_set_style_transform_scale(obj, v, 0);
+    }
+}
+
+lv_obj_t* Child(lv_obj_t* parent, uint32_t color, int radius, int x, int y, int w, int h) {
+    lv_obj_t* o = Part(parent, color, radius);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    return o;
 }
 
 void PlaySoundAsync(const std::string_view& sound) {
@@ -126,6 +149,140 @@ void FaceDisplay::CreateGameObjects() {
     lv_obj_add_event_cb(face_, TouchEventCb, LV_EVENT_PRESSED, this);
     lv_obj_add_event_cb(face_, TouchEventCb, LV_EVENT_PRESSING, this);
     lv_obj_add_event_cb(face_, TouchEventCb, LV_EVENT_RELEASED, this);
+
+    CreatePicker();  // las tarjetas van arriba de todo
+}
+
+void FaceDisplay::CreatePicker() {
+    // Estilo minimalista: superficie oscura plana con borde fino y, en el centro, la pelota
+    // del deporte (básquet y fútbol), sin textos.
+    constexpr int kBall = 56;
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t* c = Part(face_, kCardBg, 24);
+        lv_obj_set_style_border_color(c, lv_color_hex(kCardBorder), 0);
+        lv_obj_set_style_border_width(c, 1, 0);
+        lv_obj_set_style_border_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_transform_pivot_x(c, lv_pct(50), 0);
+        lv_obj_set_style_transform_pivot_y(c, lv_pct(50), 0);
+        lv_obj_set_size(c, Px(kCardW), Px(kCardH));
+        card_[i] = c;
+
+        int bx = Px(kCardW / 2 - kBall / 2.0f), by = Px(kCardH / 2 - kBall / 2.0f);
+        lv_obj_t* ball = Child(c, i == 0 ? 0xf58a3e : 0xffffff, LV_RADIUS_CIRCLE, bx, by, kBall, kBall);
+        lv_obj_set_style_bg_grad_color(ball, lv_color_hex(i == 0 ? 0xb8480f : 0xc3ccd6), 0);
+        lv_obj_set_style_bg_grad_dir(ball, LV_GRAD_DIR_VER, 0);
+        lv_obj_set_style_clip_corner(ball, true, 0);  // las costuras/parches no salen del círculo
+
+        if (i == 0) {
+            // Básquet: costura vertical, horizontal y dos curvas a los costados.
+            const uint32_t seam = 0x3a1806;
+            Child(ball, seam, 1, kBall / 2 - 1, 0, 2, kBall);
+            Child(ball, seam, 1, 0, kBall / 2 - 1, kBall, 2);
+            for (int k = 0; k < 2; k++) {
+                lv_obj_t* arc = lv_arc_create(ball);
+                lv_obj_remove_style_all(arc);
+                lv_obj_remove_flag(arc, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE |
+                                                                   LV_OBJ_FLAG_SCROLLABLE));
+                int d = 46;
+                // izquierda: curva ")" con centro afuera a la izquierda; derecha: "(" espejada
+                lv_obj_set_size(arc, d, d);
+                lv_obj_set_pos(arc, k == 0 ? 12 - d : kBall - 12, (kBall - d) / 2);
+                lv_arc_set_rotation(arc, 0);
+                if (k == 0) {
+                    lv_arc_set_bg_angles(arc, 300, 60);
+                    lv_arc_set_angles(arc, 300, 60);
+                } else {
+                    lv_arc_set_bg_angles(arc, 120, 240);
+                    lv_arc_set_angles(arc, 120, 240);
+                }
+                lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_MAIN);
+                lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_INDICATOR);
+                lv_obj_set_style_arc_color(arc, lv_color_hex(seam), LV_PART_INDICATOR);
+                lv_obj_set_style_arc_width(arc, 2, LV_PART_INDICATOR);
+            }
+            // brillo
+            lv_obj_t* shine = Child(ball, 0xffffff, LV_RADIUS_CIRCLE, 12, 9, 12, 8);
+            lv_obj_set_style_bg_opa(shine, 90, 0);
+        } else {
+            // Fútbol: parche negro al centro, cinco alrededor (cortados por el borde) y
+            // líneas finas que los unen.
+            const uint32_t patch = 0x1a2129;
+            const int c0 = kBall / 2;
+            for (int k = 0; k < 5; k++) {
+                float a = (-90 + 72 * k) * kPi / 180.0f;
+                // línea del centro al parche
+                lv_obj_t* line = Child(ball, 0x8a96a3, 0, 0, 0, 1, 1);
+                int len = 18;
+                lv_obj_set_size(line, len, 1);
+                lv_obj_set_pos(line, Px(c0 + cosf(a) * (8 + len / 2.0f) - len / 2.0f),
+                               Px(c0 + sinf(a) * (8 + len / 2.0f)));
+                lv_obj_set_style_transform_pivot_x(line, lv_pct(50), 0);
+                lv_obj_set_style_transform_pivot_y(line, lv_pct(50), 0);
+                lv_obj_set_style_transform_rotation(line, Px(-90 + 72 * k) * 10, 0);
+                // parche del borde
+                int ps = 15;
+                Child(ball, patch, 5, Px(c0 + cosf(a) * 27 - ps / 2.0f), Px(c0 + sinf(a) * 27 - ps / 2.0f), ps, ps);
+            }
+            Child(ball, patch, 5, c0 - 8, c0 - 8, 16, 16);
+        }
+    }
+}
+
+void FaceDisplay::OpenPicker(uint32_t now) {
+    idle_phase_ = IdlePhase::Picker;
+    skit_ = Skit::None;
+    pick_start_ = now;
+    pick_choice_ = -1;
+    pick_pressed_ = -1;
+    PlaySoundAsync(Lang::Sounds::OGG_POPUP);
+    ESP_LOGI(TAG, "Picker");
+}
+
+int FaceDisplay::PickerHit(int x, int y) {
+    for (int i = 0; i < 2; i++) {
+        if (fabsf(x - kCardX[i]) <= kCardW / 2 + 4 && fabsf(y - kCardY) <= kCardH / 2 + 4) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void FaceDisplay::DrawPicker(uint32_t now) {
+    bool active = idle_phase_ == IdlePhase::Picker && state_ == FaceState::Idle;
+    if (!active) {
+        for (auto* c : card_) Hide(c);
+        return;
+    }
+    uint32_t t = now - pick_start_;
+    float out = pick_choice_ >= 0 ? Clamp01((now - pick_chosen_at_) / static_cast<float>(kPickOutMs)) : 0;
+    for (int i = 0; i < 2; i++) {
+        float a0 = 40.0f + i * 90.0f;
+        float in = Smooth(W(t, a0, a0 + 320));
+        float scale = 0.92f + 0.08f * in;  // entrada sutil
+        float fade = in;
+        bool pressed = pick_choice_ < 0 && pick_pressed_ == i;
+        bool chosen = pick_choice_ == i;
+        if (pressed) {
+            scale *= 0.95f;
+        }
+        if (chosen) {
+            scale *= 1 + 0.08f * Smooth(out);
+            fade *= 1 - Smooth(out);
+        } else if (pick_choice_ >= 0) {
+            fade *= 1 - Smooth(out * 1.5f);
+        }
+        Place(card_[i], kCardX[i], kCardY, kCardW, kCardH);
+        SetScale(card_[i], scale);
+        // Apretada o elegida: borde del color del juego y fondo un poco más claro.
+        uint32_t border = (pressed || chosen) ? kAccent[i] : kCardBorder;
+        uint32_t bg = (pressed || chosen) ? kCardBgPressed : kCardBg;
+        if (lv_color_to_u32(lv_obj_get_style_border_color(card_[i], LV_PART_MAIN)) !=
+            lv_color_to_u32(lv_color_hex(border))) {
+            lv_obj_set_style_border_color(card_[i], lv_color_hex(border), 0);
+            lv_obj_set_style_bg_color(card_[i], lv_color_hex(bg), 0);
+        }
+        Show(card_[i], fade);
+    }
 }
 
 void FaceDisplay::TouchEventCb(lv_event_t* e) {
@@ -144,6 +301,9 @@ void FaceDisplay::OnTouch(lv_event_code_t code, int x, int y) {
     if (code == LV_EVENT_PRESSED) {
         touching_ = true;
         touch_n_ = 0;
+        if (idle_phase_ == IdlePhase::Picker && pick_choice_ < 0) {
+            pick_pressed_ = PickerHit(x, y);
+        }
     }
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         int i = touch_n_ % 6;
@@ -185,9 +345,25 @@ void FaceDisplay::OnTouch(lv_event_code_t code, int x, int y) {
     if (game_ != Game::None) {
         return;
     }
-    // Un toque (sin arrastrar) en reposo o en la invitación: ¡a jugar!
+    if (idle_phase_ == IdlePhase::Picker) {
+        if (pick_choice_ >= 0) {
+            return;
+        }
+        int hit = PickerHit(x, y);
+        if (hit >= 0 && hit == pick_pressed_) {
+            pick_choice_ = hit;
+            pick_chosen_at_ = now;
+            ESP_LOGI(TAG, "Picked %d", hit);
+        } else if (hit < 0 && pick_pressed_ < 0 && dist < 25) {
+            idle_phase_ = IdlePhase::Awake;  // tocó afuera: cerrar
+            idle_phase_until_ = now + 4000;
+        }
+        pick_pressed_ = -1;
+        return;
+    }
+    // Un toque (sin arrastrar) en reposo o en la invitación: elegir a qué jugar.
     if (dist < 25 && idle_phase_ != IdlePhase::Doze) {
-        StartGame(last_game_ == Game::Tilt ? Game::Penalty : Game::Tilt, now);
+        OpenPicker(now);
     }
 }
 
@@ -275,7 +451,7 @@ void FaceDisplay::Shoot(uint32_t now, float vx, float vy) {
     shot_live_ = true;
     shot_result_ = 0;
     // El arquero adivina con un error al azar (a veces se tira mal).
-    keeper_target_ = Clamp(shot_tx_ + Rand(-30, 30), 72, 168);
+    keeper_target_ = Clamp(shot_tx_ + Rand(-30, 30), 72, 168);  // el arquero no cubre todo el arco
     ESP_LOGI(TAG, "Shot vx=%.0f vy=%.0f -> x=%.0f y=%.0f", vx, vy, shot_tx_, shot_ty_);
 }
 
@@ -483,6 +659,14 @@ void FaceDisplay::UpdateGame(uint32_t now) {
 
 void FaceDisplay::GameHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle,
                                  float& scale) {
+    if (idle_phase_ == IdlePhase::Picker) {
+        // La cara se va arriba, chiquita, mirando las tarjetas.
+        float k = Smooth((now - pick_start_) / 400.0f);
+        if (pick_choice_ >= 0) k *= 1 - Smooth((now - pick_chosen_at_) / static_cast<float>(kPickOutMs));
+        scale *= Lerp(1.0f, 0.42f, k);
+        face_dy += -82 * k - 3 * fabsf(sinf(now / 300.0f)) * k;
+        return;
+    }
     if (idle_phase_ == IdlePhase::Invite) {
         // Saltitos de entusiasmo
         uint32_t t = now - invite_start_;
@@ -522,9 +706,10 @@ void FaceDisplay::GameHeadMotion(uint32_t now, float& face_dx, float& face_dy, f
 }
 
 void FaceDisplay::GameTweak(Pose& p, uint32_t now) {
-    if (idle_phase_ == IdlePhase::Invite) {
+    if (idle_phase_ == IdlePhase::Invite || idle_phase_ == IdlePhase::Picker) {
         // Cara de "¿jugamos?": ojos grandes, pupilas grandes, cejas arriba, sonrisa.
-        float w = Smooth((now - invite_start_) / 300.0f);
+        uint32_t since = idle_phase_ == IdlePhase::Picker ? pick_start_ : invite_start_;
+        float w = Smooth((now - since) / 300.0f);
         p.eye_h = Lerp(p.eye_h, 62 * 1.36f, w);
         p.eye_top = Lerp(p.eye_top, 44 * 1.36f, w);
         p.pupil = Lerp(p.pupil, 30 * 1.36f, w);
@@ -558,6 +743,15 @@ void FaceDisplay::GameTweak(Pose& p, uint32_t now) {
 }
 
 bool FaceDisplay::GameTarget(float& x, float& y) {
+    if (idle_phase_ == IdlePhase::Picker) {
+        // Mira la tarjeta que apretás o la elegida; si no, va mirando una y otra.
+        int i = pick_choice_ >= 0 ? pick_choice_
+              : pick_pressed_ >= 0 ? pick_pressed_
+              : static_cast<int>((lv_tick_get() / 1300) % 2);
+        x = kCardX[i];
+        y = kCardY;
+        return true;
+    }
     if (game_ == Game::None) {
         return false;
     }
@@ -570,6 +764,7 @@ bool FaceDisplay::GameTarget(float& x, float& y) {
 // Dibujo
 
 void FaceDisplay::DrawGame(uint32_t now) {
+    DrawPicker(now);
     bool tilt = game_ == Game::Tilt && state_ == FaceState::Idle;
     bool penalty = game_ == Game::Penalty && state_ == FaceState::Idle;
     uint32_t t = now - game_start_;

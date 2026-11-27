@@ -29,7 +29,7 @@ private:
                            Idle, Dance };
     // Vida en reposo (face_idle.cc): despierto mirando, jugando o durmiendo un rato.
     enum class Skit { None, Ball, Dance, Plane, Bird, BasketMake, BasketMiss };
-    enum class IdlePhase { Awake, Skit, Doze, Invite, Game };
+    enum class IdlePhase { Awake, Skit, Doze, Invite, Picker, Game };
     // Juegos interactivos (face_game.cc)
     enum class Game { None, Tilt, Penalty };
 
@@ -86,6 +86,11 @@ private:
     void OnTouch(lv_event_code_t code, int x, int y);
     void Shoot(uint32_t now, float vx, float vy);
     void Say(const char* text, int ms);           // globo de texto (aviso arriba)
+    // Selector de juegos: dos tarjetas para elegir
+    void CreatePicker();
+    void OpenPicker(uint32_t now);
+    void DrawPicker(uint32_t now);
+    int PickerHit(int x, int y);                   // 0 = Embocala, 1 = Penales, -1 = afuera
     lv_obj_t* MakeBox(lv_obj_t* parent, uint32_t color);
     lv_obj_t* MakeArc(lv_obj_t* parent, int start_angle, int end_angle, float width);
 
@@ -172,6 +177,12 @@ private:
     lv_obj_t* goal_bar_ = nullptr;
     lv_obj_t* goal_net_[9] = {};
     lv_obj_t* box_line_ = nullptr;
+    // selector
+    lv_obj_t* card_[2] = {};
+    uint32_t pick_start_ = 0;
+    uint32_t pick_chosen_at_ = 0;
+    int pick_choice_ = -1;
+    int pick_pressed_ = -1;
 
     IdlePhase idle_phase_ = IdlePhase::Awake;
     Skit skit_ = Skit::None;

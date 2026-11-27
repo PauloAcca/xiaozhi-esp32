@@ -725,7 +725,9 @@ void FaceDisplay::Tick() {
     // movimiento propio, la mitad escuchando, completa hablando.
     bool still = state_ == FaceState::Sleep || state_ == FaceState::Agitated ||
                  state_ == FaceState::Dizzy || state_ == FaceState::Wake;
-    float alive_target = still ? 0.0f : ((talking || skit_ != Skit::None) ? 1.0f : 0.5f);
+    float alive_target = still ? 0.0f
+                       : ((talking || skit_ != Skit::None || game_ != Game::None ||
+                           idle_phase_ == IdlePhase::Picker) ? 1.0f : 0.5f);
     alive_ += (alive_target - alive_) * 0.08f;
 
     // Mirada: saltitos rápidos (sacadas). Casi siempre a vos; a veces a un costado o

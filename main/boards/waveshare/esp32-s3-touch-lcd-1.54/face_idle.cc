@@ -398,6 +398,19 @@ FaceDisplay::FaceState FaceDisplay::UpdateIdle(uint32_t now) {
         }
         return FaceState::Idle;
     }
+    if (idle_phase_ == IdlePhase::Picker) {
+        if (pick_choice_ >= 0) {
+            // Eligió: cuando termina la animación de la tarjeta, arranca el juego.
+            if (now - pick_chosen_at_ >= 380) {
+                StartGame(pick_choice_ == 0 ? Game::Tilt : Game::Penalty, now);
+            }
+        } else if (now - pick_start_ > 12000) {
+            idle_phase_ = IdlePhase::Awake;  // nadie eligió
+            idle_phase_until_ = now + 5000;
+            next_invite_ = now + 180000 + esp_random() % 180000;
+        }
+        return FaceState::Idle;
+    }
     if (idle_phase_ == IdlePhase::Invite) {
         if (static_cast<int32_t>(now - idle_phase_until_) >= 0) {
             // No hubo respuesta: otra vez será.
@@ -473,7 +486,7 @@ FaceDisplay::FaceState FaceDisplay::UpdateIdle(uint32_t now) {
 }
 
 bool FaceDisplay::SkitTarget(uint32_t now, float& x, float& y) {
-    if (game_ != Game::None) {
+    if (game_ != Game::None || idle_phase_ == IdlePhase::Picker) {
         return GameTarget(x, y);
     }
     if (idle_phase_ != IdlePhase::Skit || state_ != FaceState::Idle) {
@@ -519,7 +532,7 @@ bool FaceDisplay::SkitTarget(uint32_t now, float& x, float& y) {
 }
 
 void FaceDisplay::TweakSkitPose(Pose& p, uint32_t now) {
-    if (idle_phase_ == IdlePhase::Invite || game_ != Game::None) {
+    if (idle_phase_ == IdlePhase::Invite || idle_phase_ == IdlePhase::Picker || game_ != Game::None) {
         if (state_ == FaceState::Idle) GameTweak(p, now);
         return;
     }
@@ -580,7 +593,7 @@ void FaceDisplay::TweakSkitPose(Pose& p, uint32_t now) {
 
 void FaceDisplay::SkitHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle,
                                  float& scale) {
-    if (idle_phase_ == IdlePhase::Invite || game_ != Game::None) {
+    if (idle_phase_ == IdlePhase::Invite || idle_phase_ == IdlePhase::Picker || game_ != Game::None) {
         if (state_ == FaceState::Idle) GameHeadMotion(now, face_dx, face_dy, angle, scale);
         return;
     }
