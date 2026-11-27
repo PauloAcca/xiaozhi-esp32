@@ -25,7 +25,13 @@ public:
 
 private:
     // El orden importa: FaceForEmotion devuelve estos índices.
-    enum class FaceState { Sleep, Wake, Listen, Think, Speak, Happy, Agitated, Dizzy, Sad, Cry, Angry };
+    enum class FaceState { Sleep, Wake, Listen, Think, Speak, Happy, Agitated, Dizzy, Sad, Cry, Angry,
+                           Idle, Dance };
+    // Vida en reposo (face_idle.cc): despierto mirando, jugando o durmiendo un rato.
+    enum class Skit { None, Ball, Dance, Plane, Bird, BasketMake, BasketMiss };
+    enum class IdlePhase { Awake, Skit, Doze, Invite, Game };
+    // Juegos interactivos (face_game.cc)
+    enum class Game { None, Tilt, Penalty };
 
     // Geometría, visibilidad y "cantidad" de cada animación para un estado (px de pantalla).
     // Al cambiar de estado se interpola entre poses, así todo transiciona suave.
@@ -57,6 +63,29 @@ private:
     // La misma expresión, pero hablando (boca que se mueve, sin sonrisa/arco fijo).
     static Pose TalkOverlay(const Pose& p, FaceState state);
     void ApplyPose(const Pose& pose, float blink, uint32_t now);
+    // Reposo con juegos (face_idle.cc)
+    void CreateIdleObjects();
+    FaceState UpdateIdle(uint32_t now);           // fase de reposo -> cara a mostrar
+    void TweakSkitPose(Pose& p, uint32_t now);    // ajustes de la cara según el juego
+    bool SkitTarget(uint32_t now, float& x, float& y);  // dónde mirar (objeto del juego)
+    void SkitHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle, float& scale);
+    void DrawSkit(uint32_t now);
+    static bool IsNight();                        // de 0 a 8 h: duerme
+
+    // Juegos interactivos (face_game.cc): invitación, inclinación y penales
+    void CreateGameObjects();
+    void StartInvite(uint32_t now);
+    void StartGame(Game game, uint32_t now);
+    void EndGame(uint32_t now);
+    void UpdateGame(uint32_t now);
+    void GameHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle, float& scale);
+    void GameTweak(Pose& p, uint32_t now);
+    bool GameTarget(float& x, float& y);
+    void DrawGame(uint32_t now);
+    static void TouchEventCb(lv_event_t* e);
+    void OnTouch(lv_event_code_t code, int x, int y);
+    void Shoot(uint32_t now, float vx, float vy);
+    void Say(const char* text, int ms);           // globo de texto (aviso arriba)
     lv_obj_t* MakeBox(lv_obj_t* parent, uint32_t color);
     lv_obj_t* MakeArc(lv_obj_t* parent, int start_angle, int end_angle, float width);
 
@@ -79,6 +108,80 @@ private:
     lv_obj_t* stars_[3] = {};
     lv_obj_t* ring_ = nullptr;
     lv_timer_t* timer_ = nullptr;
+
+    // Objetos de los juegos de reposo
+    lv_obj_t* shadow_ = nullptr;
+    lv_obj_t* ball_ = nullptr;
+    lv_obj_t* ball_band_ = nullptr;
+    lv_obj_t* ball_shine_ = nullptr;
+    lv_obj_t* plane_body_ = nullptr;
+    lv_obj_t* plane_wing_ = nullptr;
+    lv_obj_t* plane_tail_ = nullptr;
+    lv_obj_t* plane_light_ = nullptr;
+    lv_obj_t* plane_window_[3] = {};
+    lv_obj_t* trail_[6] = {};
+    lv_obj_t* bird_body_ = nullptr;
+    lv_obj_t* bird_head_ = nullptr;
+    lv_obj_t* bird_beak_ = nullptr;
+    lv_obj_t* bird_eye_ = nullptr;
+    lv_obj_t* bird_wing_[2] = {};
+    lv_obj_t* note_head_[3] = {};
+    lv_obj_t* note_stem_[3] = {};
+    lv_obj_t* note_flag_[3] = {};
+    lv_obj_t* hoop_pole_ = nullptr;
+    lv_obj_t* hoop_board_ = nullptr;
+    lv_obj_t* hoop_square_ = nullptr;
+    lv_obj_t* hoop_rim_ = nullptr;
+    lv_obj_t* hoop_net_[4] = {};
+    int ball_style_ = -1;            // 0 = playa, 1 = básquet, 2 = fútbol
+
+    // ---- Juegos interactivos ----
+    Game game_ = Game::None;
+    Game last_game_ = Game::Penalty;
+    uint32_t next_invite_ = 0;       // cuándo volver a invitar a jugar
+    uint32_t invite_start_ = 0;
+    uint32_t game_start_ = 0;
+    uint32_t game_end_ = 0;          // fin del juego (inclinación) o del cierre
+    uint32_t last_game_tick_ = 0;
+    uint32_t react_start_ = 0;       // festejo / bronca de la cara
+    int react_kind_ = 0;             // 1 = contento, -1 = desilusionado
+    int score_ = 0;
+    int shots_ = 0;
+    bool game_over_ = false;
+    // pelota del juego (en px de pantalla)
+    float gb_x_ = 120, gb_y_ = 190, gb_vx_ = 0, gb_vy_ = 0, gb_r_ = 13, gb_spin_ = 0;
+    float base_ax_ = 0, base_ay_ = 0, base_az_ = 1;  // gravedad de referencia al empezar
+    // aro (inclinación) y su "caída" al embocar
+    float ring_x_ = 60, ring_y_ = 150;
+    uint32_t sink_start_ = 0;
+    // penales
+    bool touching_ = false;
+    int touch_x_[6] = {}, touch_y_[6] = {};
+    uint32_t touch_t_[6] = {};
+    int touch_n_ = 0;
+    bool shot_live_ = false;
+    uint32_t shot_start_ = 0, shot_ms_ = 600;
+    float shot_x0_ = 120, shot_tx_ = 120, shot_ty_ = 56, shot_curve_ = 0;
+    int shot_result_ = 0;            // 1 gol, 2 atajada, 3 afuera, 4 palo
+    float keeper_x_ = 120, keeper_target_ = 120;
+    uint32_t next_shot_ok_ = 0;
+    lv_obj_t* ring_board_ = nullptr;
+    lv_obj_t* ring_net_ = nullptr;
+    lv_obj_t* hoop_top_ = nullptr;
+    lv_obj_t* goal_post_[2] = {};
+    lv_obj_t* goal_bar_ = nullptr;
+    lv_obj_t* goal_net_[9] = {};
+    lv_obj_t* box_line_ = nullptr;
+
+    IdlePhase idle_phase_ = IdlePhase::Awake;
+    Skit skit_ = Skit::None;
+    Skit last_skit_ = Skit::None;
+    uint32_t idle_phase_until_ = 0;
+    uint32_t idle_since_ = 0;        // desde cuándo está en reposo
+    uint32_t skit_start_ = 0;
+    uint32_t skit_len_ = 0;
+    bool skit_flip_ = false;         // dirección del avión/pájaro
+    bool in_idle_ = false;
 
     FaceState state_ = FaceState::Sleep;
     bool was_asleep_ = true;

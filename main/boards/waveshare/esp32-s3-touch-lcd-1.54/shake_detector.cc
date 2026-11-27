@@ -1,4 +1,5 @@
 #include "shake_detector.h"
+#include "imu_state.h"
 
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -92,6 +93,10 @@ void ShakeDetector::Run() {
         float ax = static_cast<int16_t>(d[0] | (d[1] << 8)) / kLsbPerG;
         float ay = static_cast<int16_t>(d[2] | (d[3] << 8)) / kLsbPerG;
         float az = static_cast<int16_t>(d[4] | (d[5] << 8)) / kLsbPerG;
+        imu_state::ax.store(ax);
+        imu_state::ay.store(ay);
+        imu_state::az.store(az);
+        imu_state::updated_us.store(esp_timer_get_time());
         float dev = fabsf(sqrtf(ax * ax + ay * ay + az * az) - 1.0f);
         if (dev < kStrongG) {
             continue;

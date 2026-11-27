@@ -31,6 +31,7 @@
 #include "power_manager.h"
 #include "esp_ota_ops.h"
 #include "lip_sync.h"
+#include <driver/usb_serial_jtag.h>
 
 #include <algorithm>
 #include <cmath>
@@ -391,12 +392,28 @@ public:
     }
 
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
-        static bool last_discharging = false;
+        // ¿Tiene alimentación externa? El pin del cargador solo avisa mientras carga: con la
+        // batería llena y el USB enchufado parecía "a batería" y se apagaba a los 5 min.
+        // Se suma: conectado a una compu (USB con datos) o batería al tope (>= 4.12 V, con
+        // histéresis), que es lo que pasa en un cargador de pared con la batería llena.
+        static int last_external = -1;
+        static bool high_voltage = false;
         charging = power_manager_->IsCharging();
-        discharging = power_manager_->IsDischarging();
-        if (discharging != last_discharging) {
-            power_save_timer_->SetEnabled(discharging);
-            last_discharging = discharging;
+        float volts = power_manager_->GetBatteryVoltage();
+        if (volts > 0) {
+            high_voltage = high_voltage ? volts >= 4.08f : volts >= 4.12f;
+        }
+        bool external = charging || usb_serial_jtag_is_connected() || high_voltage;
+        discharging = !external;
+        if (static_cast<int>(external) != last_external) {
+            // Con alimentación externa: ni se atenúa ni se apaga solo.
+            power_save_timer_->SetEnabled(!external);
+            if (external) {
+                power_save_timer_->WakeUp();
+            }
+            ESP_LOGI(TAG, "External power: %s (charging=%d, usb=%d, %.2f V)",
+                     external ? "yes" : "no", charging, usb_serial_jtag_is_connected(), volts);
+            last_external = external;
         }
 
         level = power_manager_->GetBatteryLevel();

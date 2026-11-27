@@ -285,6 +285,8 @@ void FaceDisplay::SetupUI() {
         SetRotation(stars_[i], 45);
         lv_obj_add_flag(stars_[i], LV_OBJ_FLAG_HIDDEN);
     }
+    CreateIdleObjects();          // pelota, avión, pájaro y notas (adelante de la cara)
+    CreateGameObjects();          // aro, arco y táctil de los juegos interactivos
     lv_obj_update_layout(face_);  // fija el tamaño de las letras una sola vez
 
     uint32_t now = lv_tick_get();
@@ -455,6 +457,21 @@ FaceDisplay::Pose FaceDisplay::PoseFor(FaceState state) {
             p.sway_amt = 1;
             p.star_opa = 1;
             break;
+        case FaceState::Idle:  // despierto en reposo: ojos abiertos, sonrisita, cejas suaves
+            p.brow_opa = 0.5f;
+            p.mouth_w = S(16);
+            p.mouth_h = S(7);
+            p.mouth_opa = 1;
+            break;
+        case FaceState::Dance:  // bailando: ojos contentos, cachetes y sonrisa
+            p.eye_h = S(20);
+            p.eye_top = S(70);
+            p.eye_opa = 0;
+            p.arc_opa = 1;
+            p.pupil_opa = 0;
+            p.cheek_opa = 0.6f;
+            p.smile_opa = 1;
+            break;
         case FaceState::Sad:  // ojos más chicos y bajos, mirada abajo, cejas preocupadas, ∩
             p.eye_h = S(46);
             p.eye_top = S(58);
@@ -592,8 +609,13 @@ FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
         wake_until_ = 0;
         emotion_face_.store(-1);
         pending_face_.store(-1);
-        return FaceState::Sleep;
+        // En reposo: despierto mirando, jugando o durmiendo un rato (face_idle.cc).
+        return UpdateIdle(now);
     }
+    in_idle_ = false;
+    skit_ = Skit::None;
+    game_ = Game::None;  // si hablás en medio de un juego, el juego se corta
+    idle_phase_ = IdlePhase::Awake;
     if (was_asleep_) {  // acaba de despertar ("Jarvis")
         was_asleep_ = false;
         wake_since_ = now;
@@ -703,12 +725,18 @@ void FaceDisplay::Tick() {
     // movimiento propio, la mitad escuchando, completa hablando.
     bool still = state_ == FaceState::Sleep || state_ == FaceState::Agitated ||
                  state_ == FaceState::Dizzy || state_ == FaceState::Wake;
-    float alive_target = still ? 0.0f : (talking ? 1.0f : 0.5f);
+    float alive_target = still ? 0.0f : ((talking || skit_ != Skit::None) ? 1.0f : 0.5f);
     alive_ += (alive_target - alive_) * 0.08f;
 
     // Mirada: saltitos rápidos (sacadas). Casi siempre a vos; a veces a un costado o
     // arriba (como recordando). Triste mira más abajo; enojado te mira fijo.
-    if (now >= next_gaze_) {
+    // Jugando: sigue con la mirada la pelota, el avión o el pájaro.
+    float target_x, target_y;
+    if (SkitTarget(now, target_x, target_y)) {
+        gaze_tx_ = std::max(-S(9), std::min(S(9), (target_x - kCenter) * 0.09f));
+        gaze_ty_ = std::max(-S(9), std::min(S(9), (target_y - 115.0f) * 0.09f));
+        next_gaze_ = now + 400;
+    } else if (now >= next_gaze_) {
         uint32_t r = esp_random() % 10;
         float jx = ((esp_random() % 100) / 100.0f - 0.5f) * S(3);
         float jy = ((esp_random() % 100) / 100.0f - 0.5f) * S(2);
@@ -733,10 +761,14 @@ void FaceDisplay::Tick() {
     gaze_x_ += (gaze_tx_ - gaze_x_) * 0.45f;
     gaze_y_ += (gaze_ty_ - gaze_y_) * 0.45f;
 
+    // Ajustes de la cara según el juego de reposo ("¡oh!" al ver el avión, etc.)
+    TweakSkitPose(current_, now);
+
     // Parpadeo irregular (no dormido, contento, agitado ni mareado), y también en las pausas.
     float blink = 1.0f;
     bool can_blink = state_ != FaceState::Sleep && state_ != FaceState::Happy &&
-                     state_ != FaceState::Agitated && state_ != FaceState::Dizzy;
+                     state_ != FaceState::Agitated && state_ != FaceState::Dizzy &&
+                     state_ != FaceState::Dance;
     if (can_blink) {
         if (pause_blink && esp_random() % 10 < 6) {
             next_blink_ = now;
@@ -807,13 +839,17 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         face_dx += head_amt_ * S(2.2f) * sinf(t * 0.61f + 0.5f);
         face_dy += head_amt_ * S(1.5f) * sinf(t * 1.27f);
     }
+    // Juegos de reposo: bailar al ritmo, girar la cabeza hacia lo que mira, o ir hacia
+    // atrás / adelante (profundidad: fs < 1 es más lejos, fs > 1 más cerca).
+    float fs = 1.0f;
+    SkitHeadMotion(now, face_dx, face_dy, angle, fs);
 
     const float ca = cosf(angle * kDeg), sa = sinf(angle * kDeg);
     auto tx = [&](float x, float y) {
-        return kCenter + (x - kCenter) * ca - (y - kCenter) * sa + face_dx;
+        return kCenter + ((x - kCenter) * ca - (y - kCenter) * sa) * fs + face_dx;
     };
     auto ty = [&](float x, float y) {
-        return kCenter + (x - kCenter) * sa + (y - kCenter) * ca + face_dy;
+        return kCenter + ((x - kCenter) * sa + (y - kCenter) * ca) * fs + face_dy;
     };
 
     // Ojos (hablando: se achican y agrandan desde arriba, 56 -> 44 px)
@@ -834,13 +870,14 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
     float look_dy = -S(9) * pose.look_amt + gaze_y_ * gaze_w;
 
     for (int i = 0; i < 2; i++) {
-        PlaceCenter(eye_[i], tx(eye_cx[i], eye_cy), ty(eye_cx[i], eye_cy), eye_w, shown_h);
-        SetRadius(eye_[i], pose.eye_radius);
+        PlaceCenter(eye_[i], tx(eye_cx[i], eye_cy), ty(eye_cx[i], eye_cy), eye_w * fs,
+                    shown_h * fs);
+        SetRadius(eye_[i], pose.eye_radius * fs);
         SetOpa(eye_[i], pose.eye_opa);
 
-        float pd = std::max(2.0f, pose.pupil);
-        float pcx = eye_w / 2.0f + look_dx;
-        float pcy = shown_h * 0.42f + (look_dy + pose.pupil_dy) * blink;
+        float pd = std::max(2.0f, pose.pupil * fs);
+        float pcx = (eye_w / 2.0f + look_dx) * fs;
+        float pcy = (shown_h * 0.42f + (look_dy + pose.pupil_dy) * blink) * fs;
         lv_obj_set_size(pupil_[i], Px(pd), Px(pd));
         lv_obj_set_pos(pupil_[i], Px(pcx - pd / 2.0f), Px(pcy - pd / 2.0f));
         SetOpa(pupil_[i], pose.pupil_opa);
@@ -848,15 +885,15 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         // Ojos en arco (contento): círculo de 40 px del que se dibuja la mitad de arriba
         float acx = i == 0 ? kEyeLeftEdge + kArcEyeD / 2.0f : kEyeRightEdge - kArcEyeD / 2.0f;
         float acy = kArcEyeTop + kArcEyeD / 2.0f;
-        PlaceCenter(arc_eye_[i], tx(acx, acy), ty(acx, acy), kArcEyeD, kArcEyeD);
+        PlaceCenter(arc_eye_[i], tx(acx, acy), ty(acx, acy), kArcEyeD * fs, kArcEyeD * fs);
         SetOpa(arc_eye_[i], pose.arc_opa);
 
         // Espirales (mareado): el anillo grande gira (.9s) y el chico al revés (.6s)
         if (pose.spiral_opa > 0.01f) {
             float scx = i == 0 ? kEyeLeftEdge + kSpiralD / 2.0f : kEyeRightEdge - kSpiralD / 2.0f;
             float scy = kSpiralTop + kSpiralD / 2.0f;
-            PlaceCenter(spiral_out_[i], tx(scx, scy), ty(scx, scy), kSpiralD, kSpiralD);
-            PlaceCenter(spiral_in_[i], tx(scx, scy), ty(scx, scy), kSpiralInD, kSpiralInD);
+            PlaceCenter(spiral_out_[i], tx(scx, scy), ty(scx, scy), kSpiralD * fs, kSpiralD * fs);
+            PlaceCenter(spiral_in_[i], tx(scx, scy), ty(scx, scy), kSpiralInD * fs, kSpiralInD * fs);
             SetArcRotation(spiral_out_[i], 360.0f * (now % 900) / 900.0f);
             SetArcRotation(spiral_in_[i], -360.0f * (now % 600) / 600.0f);
         }
@@ -881,14 +918,14 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float bcx = i == 0 ? kBrowLeftEdge + kBrowW / 2.0f : kBrowRightEdge - kBrowW / 2.0f;
         float bcy = pose.brow_y + kBrowH / 2.0f + (i == 0 ? pose.brow_l_dy : pose.brow_r_dy) + wave +
                     emph_dy;
-        PlaceCenter(brow_[i], tx(bcx, bcy), ty(bcx, bcy), kBrowW, kBrowH);
+        PlaceCenter(brow_[i], tx(bcx, bcy), ty(bcx, bcy), kBrowW * fs, kBrowH * fs);
         SetRotation(brow_[i], (i == 0 ? pose.brow_l_rot : pose.brow_r_rot) + emph_rot + angle);
         SetOpa(brow_[i], pose.brow_opa);
 
         // Cachetes
         float ccx = i == 0 ? kCheekSide + kCheekW / 2.0f : kScreen - kCheekSide - kCheekW / 2.0f;
         float ccy = kCheekTop + kCheekH / 2.0f;
-        PlaceCenter(cheek_[i], tx(ccx, ccy), ty(ccx, ccy), kCheekW, kCheekH);
+        PlaceCenter(cheek_[i], tx(ccx, ccy), ty(ccx, ccy), kCheekW * fs, kCheekH * fs);
         SetOpa(cheek_[i], pose.cheek_opa);
 
         // Párpado (enojado): rectángulo negro girado que corta la parte de adentro del ojo.
@@ -896,7 +933,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
             float inner = i == 0 ? 1.0f : -1.0f;
             float lcx = eye_cx[i] + inner * S(6);
             float lcy = pose.eye_top - S(6);
-            PlaceCenter(lids_[i], tx(lcx, lcy), ty(lcx, lcy), eye_w + S(16), S(24));
+            PlaceCenter(lids_[i], tx(lcx, lcy), ty(lcx, lcy), (eye_w + S(16)) * fs, S(24) * fs);
             SetRotation(lids_[i], inner * pose.lid_rot + angle);
         }
         SetOpa(lids_[i], pose.lid_opa);
@@ -907,7 +944,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
             float tcx = eye_cx[i] + (i == 0 ? S(8) : -S(8));
             float tcy = pose.eye_top + eye_h - S(4) + kTearFall * EaseIn(u);
             float o = u < 0.15f ? u / 0.15f : (u > 0.7f ? (1.0f - u) / 0.3f : 1.0f);
-            PlaceCenter(tears_[i], tx(tcx, tcy), ty(tcx, tcy), kTearW, kTearH);
+            PlaceCenter(tears_[i], tx(tcx, tcy), ty(tcx, tcy), kTearW * fs, kTearH * fs);
             SetOpa(tears_[i], o * pose.tear_opa);
         } else {
             SetOpa(tears_[i], 0);
@@ -927,18 +964,18 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         mw += S(6) * q;
         mh += S(4) * q;
         float mcy = kMouthBottom - mh / 2.0f;
-        PlaceCenter(mouth_, tx(kCenter, mcy), ty(kCenter, mcy), mw, mh);
-        SetRadius(mouth_, std::min(mw, mh) / 2.0f);
+        PlaceCenter(mouth_, tx(kCenter, mcy), ty(kCenter, mcy), mw * fs, mh * fs);
+        SetRadius(mouth_, std::min(mw, mh) * fs / 2.0f);
         SetOpa(mouth_, pose.mouth_opa);
 
         // Sonrisa en U (contento): mitad de abajo de un círculo de 36 px
         float scy = kMouthBottom - kSmileD / 2.0f;
-        PlaceCenter(smile_, tx(kCenter, scy), ty(kCenter, scy), kSmileD, kSmileD);
+        PlaceCenter(smile_, tx(kCenter, scy), ty(kCenter, scy), kSmileD * fs, kSmileD * fs);
         SetOpa(smile_, pose.smile_opa);
 
         // Boca triste ∩: mitad de arriba de un círculo de 30 px, apoyada abajo
         float fcy = kMouthBottom - S(2);
-        PlaceCenter(frown_, tx(kCenter, fcy), ty(kCenter, fcy), kFrownD, kFrownD);
+        PlaceCenter(frown_, tx(kCenter, fcy), ty(kCenter, fcy), kFrownD * fs, kFrownD * fs);
         SetOpa(frown_, pose.frown_opa);
     }
 
@@ -972,7 +1009,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float cx = kCenter - eq_total / 2.0f + i * (kEqBarW + kEqGap) + kEqBarW / 2.0f;
         // Anclada abajo: se rota el pie de la barra y se sube media altura.
         float bx = tx(cx, kEqBottom), by = ty(cx, kEqBottom);
-        PlaceCenter(eq_[i], bx, by - h / 2.0f, kEqBarW, h);
+        PlaceCenter(eq_[i], bx, by - h * fs / 2.0f, kEqBarW * fs, h * fs);
         SetOpa(eq_[i], pose.eq_opa);
     }
 
@@ -987,7 +1024,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
         float jump = u < 0.3f ? EaseInOut(u / 0.3f) : (u < 0.6f ? 1.0f - EaseInOut((u - 0.3f) / 0.3f) : 0);
         float cx = kDotsRight - (2 - i) * (kDot + kDotGap) - kDot / 2.0f;
         float cy = kDotsTop + kDot / 2.0f - S(6) * jump;
-        PlaceCenter(dots_[i], tx(cx, cy), ty(cx, cy), kDot, kDot);
+        PlaceCenter(dots_[i], tx(cx, cy), ty(cx, cy), kDot * fs, kDot * fs);
         SetOpa(dots_[i], pose.dots_opa);
     }
 
@@ -1014,4 +1051,7 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
     } else {
         SetOpa(ring_, 0);
     }
+
+    // Pelota, avión, pájaro o notas del juego de reposo (face_idle.cc)
+    DrawSkit(now);
 }

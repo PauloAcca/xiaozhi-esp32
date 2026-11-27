@@ -187,6 +187,23 @@ public:
         return true;
     }
 
+    // Tensión de la batería en voltios (0 si no se puede leer).
+    float GetBatteryVoltage(void)
+    {
+        if (adc_handle_ == nullptr || !do_calibration)
+        {
+            return 0.0f;
+        }
+        int adc_raw = 0;
+        int voltage_mv = 0;
+        if (adc_oneshot_read(adc_handle_, adc_channel_, &adc_raw) != ESP_OK ||
+            adc_cali_raw_to_voltage(adc_cali_handle_, adc_raw, &voltage_mv) != ESP_OK)
+        {
+            return 0.0f;
+        }
+        return (voltage_mv / 1000.0f) * 3.0f;
+    }
+
     bool IsChargingDone(void)
     {
         if (GetBatteryLevel() == 100)
