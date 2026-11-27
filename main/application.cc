@@ -530,10 +530,10 @@ void Application::CheckNewVersion() {
         retry_delay = 10;  // Reset retry delay
 
         if (ota_->HasNewVersion()) {
-            if (UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
-                return;  // This line will never be reached after reboot
-            }
-            // If upgrade failed, continue to normal operation
+            // Firmware propio (cubo): no se actualiza solo al arrancar para no perder los
+            // cambios locales. La activación y la config MQTT de esta misma consulta siguen.
+            ESP_LOGW(TAG, "Auto OTA disabled: ignoring server firmware %s",
+                     ota_->GetFirmwareVersion().c_str());
         }
 
         // No new version, mark the current version as valid

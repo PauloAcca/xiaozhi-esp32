@@ -1,6 +1,7 @@
 #include "wifi_board.h"
 #include "codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
+#include "face_display.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
@@ -190,7 +191,7 @@ private:
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 
         
-        display_ = new SpiLcdDisplay(panel_io, panel,
+        display_ = new FaceDisplay(panel_io, panel,
                                     DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY
                                     );
     }
@@ -312,8 +313,9 @@ public:
             AUDIO_CODEC_PA_PIN, 
             AUDIO_CODEC_ES8311_ADDR, 
             AUDIO_CODEC_ES7210_ADDR,
-            true,
-            37.5f);  // ganancia de micrófono ES7210 (default 30 dB) para mejorar la wake word
+            true);  // ganancia del ES7210 por defecto (30 dB): con más, el parlante satura el
+                    // micrófono dentro de la carcasa, el AEC no lo cancela y el servidor corta
+                    // las respuestas. La sensibilidad para la wake word se da en reposo (AFE).
         return &audio_codec;
     }
 

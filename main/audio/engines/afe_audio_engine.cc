@@ -272,7 +272,7 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
     // los micrófonos de esta placa entregan poca señal. No afecta la referencia de eco ni
     // el audio que se envía al servidor.
     if ((bits & kWakeWordEnabled) && !(bits & kVoiceProcessingEnabled)) {
-        constexpr int kIdleWakeGain = 4;  // +12 dB
+        constexpr int kIdleWakeGain = 8;  // +18 dB (el micrófono queda en 30 dB de hardware)
         const int channels = codec_->input_channels();
         const int mic_channels = channels - (codec_->input_reference() ? 1 : 0);
         for (size_t i = 0; i < data.size(); i += channels) {
