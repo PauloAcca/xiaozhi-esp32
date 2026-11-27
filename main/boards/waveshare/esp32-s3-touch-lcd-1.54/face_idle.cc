@@ -404,24 +404,13 @@ FaceDisplay::FaceState FaceDisplay::UpdateIdle(uint32_t now) {
             if (now - pick_chosen_at_ >= 380) {
                 StartGame(pick_choice_ == 0 ? Game::Tilt : Game::Penalty, now);
             }
-        } else if (now - pick_start_ > 12000) {
+        } else if (now - pick_start_ > 8000) {  // 8 s sin elegir: vuelve a la cara
             idle_phase_ = IdlePhase::Awake;  // nadie eligió
             idle_phase_until_ = now + 5000;
             next_invite_ = now + 180000 + esp_random() % 180000;
         }
         return FaceState::Idle;
     }
-    if (idle_phase_ == IdlePhase::Invite) {
-        if (static_cast<int32_t>(now - idle_phase_until_) >= 0) {
-            // No hubo respuesta: otra vez será.
-            Say("Bueno, otro rato...", 2500);
-            idle_phase_ = IdlePhase::Awake;
-            idle_phase_until_ = now + 6000 + esp_random() % 4000;
-            next_invite_ = now + 180000 + esp_random() % 180000;
-        }
-        return FaceState::Idle;
-    }
-
     if (static_cast<int32_t>(now - idle_phase_until_) >= 0) {
         switch (idle_phase_) {
             case IdlePhase::Awake: {
@@ -430,29 +419,10 @@ FaceDisplay::FaceState FaceDisplay::UpdateIdle(uint32_t now) {
                     idle_phase_ = IdlePhase::Doze;
                     idle_phase_until_ = now + 60000;
                     ESP_LOGI(TAG, "Doze (night)");
-                } else if (static_cast<int32_t>(now - next_invite_) >= 0) {
-                    StartInvite(now);
                 } else {
-                    static const Skit kSkits[] = {Skit::Ball, Skit::Dance, Skit::Plane,
-                                                  Skit::Bird, Skit::BasketMake, Skit::BasketMiss};
-                    constexpr int kCount = sizeof(kSkits) / sizeof(kSkits[0]);
-                    Skit next;
-                    do {
-                        next = kSkits[esp_random() % kCount];
-                    } while (next == last_skit_);
-                    skit_ = last_skit_ = next;
-                    skit_flip_ = esp_random() % 2;
-                    skit_start_ = now;
-                    switch (next) {
-                        case Skit::Ball: skit_len_ = kBallMs; break;
-                        case Skit::Dance: skit_len_ = kDanceMs; break;
-                        case Skit::Plane: skit_len_ = kPlaneMs; break;
-                        case Skit::Bird: skit_len_ = kBirdMs; break;
-                        default: skit_len_ = kBasketMs; break;
-                    }
-                    idle_phase_ = IdlePhase::Skit;
-                    idle_phase_until_ = now + skit_len_;
-                    ESP_LOGI(TAG, "Skit %d", static_cast<int>(next));
+                    // Lo demás (pájaro, avión, pelotita, hora, sueño, invitación) lo decide el
+                    // director del descanso en face_rest.cc.
+                    idle_phase_until_ = now + 1000;
                 }
                 break;
             }
@@ -486,9 +456,6 @@ FaceDisplay::FaceState FaceDisplay::UpdateIdle(uint32_t now) {
 }
 
 bool FaceDisplay::SkitTarget(uint32_t now, float& x, float& y) {
-    if (game_ != Game::None || idle_phase_ == IdlePhase::Picker) {
-        return GameTarget(x, y);
-    }
     if (idle_phase_ != IdlePhase::Skit || state_ != FaceState::Idle) {
         return false;
     }
@@ -532,10 +499,6 @@ bool FaceDisplay::SkitTarget(uint32_t now, float& x, float& y) {
 }
 
 void FaceDisplay::TweakSkitPose(Pose& p, uint32_t now) {
-    if (idle_phase_ == IdlePhase::Invite || idle_phase_ == IdlePhase::Picker || game_ != Game::None) {
-        if (state_ == FaceState::Idle) GameTweak(p, now);
-        return;
-    }
     if (idle_phase_ != IdlePhase::Skit || state_ != FaceState::Idle) {
         return;
     }
@@ -593,10 +556,6 @@ void FaceDisplay::TweakSkitPose(Pose& p, uint32_t now) {
 
 void FaceDisplay::SkitHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle,
                                  float& scale) {
-    if (idle_phase_ == IdlePhase::Invite || idle_phase_ == IdlePhase::Picker || game_ != Game::None) {
-        if (state_ == FaceState::Idle) GameHeadMotion(now, face_dx, face_dy, angle, scale);
-        return;
-    }
     if (idle_phase_ != IdlePhase::Skit) {
         return;
     }
@@ -662,7 +621,6 @@ void FaceDisplay::SkitHeadMotion(uint32_t now, float& face_dx, float& face_dy, f
 }
 
 void FaceDisplay::DrawSkit(uint32_t now) {
-    DrawGame(now);  // aro / arco de los juegos interactivos (o los oculta)
     bool active = idle_phase_ == IdlePhase::Skit &&
                   (state_ == FaceState::Idle || state_ == FaceState::Dance);
     Skit skit = active ? skit_ : Skit::None;
@@ -735,7 +693,7 @@ void FaceDisplay::DrawSkit(uint32_t now) {
         float bw = std::max(1.0f, b.r * band_ratio * (1 - 0.65f * fabsf(side)) * 2);
         Place(ball_band_, w / 2 + side * w * 0.55f, h / 2, bw, h);
         Place(ball_shine_, w * 0.32f, h * 0.28f, b.r * 0.55f, b.r * 0.42f);
-    } else if (game_ == Game::None) {  // en los juegos la pelota la maneja face_game.cc
+    } else {
         Hide(shadow_);
         Hide(ball_);
     }

@@ -112,6 +112,10 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+    // As if the user had said `packets` (Opus, one per 60 ms frame): from idle it starts a
+    // conversation; while listening, those packets replace the microphone ones until used up.
+    // The server cannot take text from the device, so this is how reminders reach the assistant.
+    bool StartConversationWithAudio(std::vector<std::vector<uint8_t>> packets);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -159,6 +163,8 @@ private:
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
+    std::mutex injected_audio_mutex_;
+    std::deque<std::vector<uint8_t>> injected_audio_;
 
 
     // Event handlers

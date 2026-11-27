@@ -263,6 +263,15 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_SEND_AUDIO) {
             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
+                {
+                    // Injected speech (StartConversationWithAudio) replaces the microphone,
+                    // packet by packet, so it goes out at the real-time pace.
+                    std::lock_guard<std::mutex> lock(injected_audio_mutex_);
+                    if (!injected_audio_.empty()) {
+                        packet->payload = std::move(injected_audio_.front());
+                        injected_audio_.pop_front();
+                    }
+                }
                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                     // Drop the remaining packets. Leaving them in the queue would
                     // stall the Opus codec task (it waits for queue space), which in
@@ -1056,6 +1065,10 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            {
+                std::lock_guard<std::mutex> lock(injected_audio_mutex_);
+                injected_audio_.clear();  // never leak into a later conversation
+            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1368,6 +1381,25 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         Reboot();
         return true;
     }
+}
+
+bool Application::StartConversationWithAudio(std::vector<std::vector<uint8_t>> packets) {
+    auto state = GetDeviceState();
+    if (!protocol_ || packets.empty() ||
+        (state != kDeviceStateIdle && state != kDeviceStateListening)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(injected_audio_mutex_);
+        injected_audio_.clear();
+        for (auto& packet : packets) {
+            injected_audio_.push_back(std::move(packet));
+        }
+    }
+    if (state == kDeviceStateIdle) {
+        ToggleChatState();  // escuchando ya está mandando paquetes: se reemplazan desde ahora
+    }
+    return true;
 }
 
 void Application::WakeWordInvoke(const std::string& wake_word) {

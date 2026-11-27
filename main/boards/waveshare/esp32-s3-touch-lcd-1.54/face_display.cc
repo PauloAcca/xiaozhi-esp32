@@ -157,6 +157,7 @@ FaceDisplay::~FaceDisplay() {
     if (timer_ != nullptr) {
         lv_timer_delete(timer_);
     }
+    DestroyScreens();
 }
 
 lv_obj_t* FaceDisplay::MakeBox(lv_obj_t* parent, uint32_t color) {
@@ -286,7 +287,7 @@ void FaceDisplay::SetupUI() {
         lv_obj_add_flag(stars_[i], LV_OBJ_FLAG_HIDDEN);
     }
     CreateIdleObjects();          // pelota, avión, pájaro y notas (adelante de la cara)
-    CreateGameObjects();          // aro, arco y táctil de los juegos interactivos
+    CreateScreens();              // pantallas del cubo (recordatorios, juegos), arriba de todo
     lv_obj_update_layout(face_);  // fija el tamaño de las letras una sola vez
 
     uint32_t now = lv_tick_get();
@@ -604,6 +605,16 @@ FaceDisplay::FaceState FaceDisplay::PickState(uint32_t now) {
 
     bool awake = ds == kDeviceStateConnecting || ds == kDeviceStateListening ||
                  ds == kDeviceStateSpeaking || ds == kDeviceStateNotifying;
+    if (!awake && reminder_on_.load()) {
+        // Recordatorio en pantalla: atento, sin juegos ni animaciones de reposo.
+        was_asleep_ = true;
+        wake_until_ = 0;
+        in_idle_ = false;
+        skit_ = Skit::None;
+        game_ = Game::None;
+        idle_phase_ = IdlePhase::Awake;
+        return FaceState::Listen;
+    }
     if (!awake) {
         was_asleep_ = true;
         wake_until_ = 0;
@@ -794,6 +805,7 @@ void FaceDisplay::Tick() {
     }
 
     ApplyPose(current_, blink, now);
+    UpdateScreens(now);
 }
 
 void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {

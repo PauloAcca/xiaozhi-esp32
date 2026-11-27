@@ -5,6 +5,10 @@
 
 #include <lvgl.h>
 #include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
 
 // Cara "v2" dibujada con objetos LVGL (sin imágenes) que reemplaza al emoji del firmware.
 // Toda la animación corre en un lv_timer dentro de la tarea de LVGL (prioridad baja), así
@@ -22,6 +26,15 @@ public:
 
     // Llamado desde la tarea del acelerómetro: agitado y después mareado.
     void OnShake();
+
+    // Pantallas de aviso de reunión (face_reminder.cc): "En 5 min" con barra que se vacía y
+    // "¡Empieza ya!". Se pueden llamar desde cualquier tarea. start_us es el inicio en tiempo
+    // de esp_timer; place es el lugar ("Google Meet", ...) o vacío.
+    void ShowReminder(const std::string& title, int64_t start_us, bool at_start,
+                      const std::string& place = "");
+    void HideReminder();
+    // Tocar la pantalla con el recordatorio puesto (confirma que lo viste).
+    void SetOnReminderTouch(std::function<void()> callback) { on_reminder_touch_ = std::move(callback); }
 
 private:
     // El orden importa: FaceForEmotion devuelve estos índices.
@@ -72,25 +85,36 @@ private:
     void DrawSkit(uint32_t now);
     static bool IsNight();                        // de 0 a 8 h: duerme
 
-    // Juegos interactivos (face_game.cc): invitación, inclinación y penales
-    void CreateGameObjects();
-    void StartInvite(uint32_t now);
+    // Pantallas del cubo (face_game.cc y face_reminder.cc): capas opacas de 240x240 que tapan
+    // la cara. Una sola cosa importante por pantalla; solo se anima en zonas chicas.
+    enum class Screen { None, Remind, RemindNow, Rest, Menu, Penalty, Basket, End };
+    struct Screens;                                // widgets de las pantallas (face_game.cc)
+    void CreateScreens();
+    void DestroyScreens();
+    void UpdateScreens(uint32_t now);              // elige la pantalla y la dibuja
+    Screen WantedScreen() const;
+    void SwitchScreen(Screen next, uint32_t now);
+    void DrawRemind(uint32_t now, bool at_start);
+    void DrawRest(uint32_t now);                   // descanso (face_rest.cc)
+    void BuildRest(lv_obj_t* layer);
+    void RestReset();
+    void RestStart(int beh);
+    int RestStep(float dt, uint32_t now);
+    void DrawMenu(uint32_t now);
+    void DrawPenalty(uint32_t now);
+    void DrawBasket(uint32_t now);
+    void DrawEnd(uint32_t now);
     void StartGame(Game game, uint32_t now);
     void EndGame(uint32_t now);
     void UpdateGame(uint32_t now);
-    void GameHeadMotion(uint32_t now, float& face_dx, float& face_dy, float& angle, float& scale);
-    void GameTweak(Pose& p, uint32_t now);
-    bool GameTarget(float& x, float& y);
-    void DrawGame(uint32_t now);
+    void UpdatePenalty(uint32_t now);
+    void Shoot(uint32_t now, float vx, float vy);
+    void UpdateBasket(uint32_t now);
+    void FinishMatch(uint32_t now);
+    void OpenPicker(uint32_t now);
+    int PickerHit(int x, int y);                   // 0 = básquet, 1 = fútbol, -1 = afuera
     static void TouchEventCb(lv_event_t* e);
     void OnTouch(lv_event_code_t code, int x, int y);
-    void Shoot(uint32_t now, float vx, float vy);
-    void Say(const char* text, int ms);           // globo de texto (aviso arriba)
-    // Selector de juegos: dos tarjetas para elegir
-    void CreatePicker();
-    void OpenPicker(uint32_t now);
-    void DrawPicker(uint32_t now);
-    int PickerHit(int x, int y);                   // 0 = Embocala, 1 = Penales, -1 = afuera
     lv_obj_t* MakeBox(lv_obj_t* parent, uint32_t color);
     lv_obj_t* MakeArc(lv_obj_t* parent, int start_angle, int end_angle, float width);
 
@@ -140,45 +164,22 @@ private:
     lv_obj_t* hoop_net_[4] = {};
     int ball_style_ = -1;            // 0 = playa, 1 = básquet, 2 = fútbol
 
-    // ---- Juegos interactivos ----
+    // ---- Juegos y pantallas ----
+    Screens* scr_ = nullptr;
+    Screen screen_ = Screen::None;
     Game game_ = Game::None;
     Game last_game_ = Game::Penalty;
     uint32_t next_invite_ = 0;       // cuándo volver a invitar a jugar
     uint32_t invite_start_ = 0;
     uint32_t game_start_ = 0;
-    uint32_t game_end_ = 0;          // fin del juego (inclinación) o del cierre
+    uint32_t game_end_ = 0;          // fin del cierre de la pantalla de resultado
     uint32_t last_game_tick_ = 0;
-    uint32_t react_start_ = 0;       // festejo / bronca de la cara
-    int react_kind_ = 0;             // 1 = contento, -1 = desilusionado
     int score_ = 0;
-    int shots_ = 0;
-    bool game_over_ = false;
-    // pelota del juego (en px de pantalla)
-    float gb_x_ = 120, gb_y_ = 190, gb_vx_ = 0, gb_vy_ = 0, gb_r_ = 13, gb_spin_ = 0;
-    float base_ax_ = 0, base_ay_ = 0, base_az_ = 1;  // gravedad de referencia al empezar
-    // aro (inclinación) y su "caída" al embocar
-    float ring_x_ = 60, ring_y_ = 150;
-    uint32_t sink_start_ = 0;
-    // penales
+    bool game_over_ = false;         // el partido terminó: se ve "Fin del partido"
+    // táctil
     bool touching_ = false;
-    int touch_x_[6] = {}, touch_y_[6] = {};
-    uint32_t touch_t_[6] = {};
-    int touch_n_ = 0;
-    bool shot_live_ = false;
-    uint32_t shot_start_ = 0, shot_ms_ = 600;
-    float shot_x0_ = 120, shot_tx_ = 120, shot_ty_ = 56, shot_curve_ = 0;
-    int shot_result_ = 0;            // 1 gol, 2 atajada, 3 afuera, 4 palo
-    float keeper_x_ = 120, keeper_target_ = 120;
-    uint32_t next_shot_ok_ = 0;
-    lv_obj_t* ring_board_ = nullptr;
-    lv_obj_t* ring_net_ = nullptr;
-    lv_obj_t* hoop_top_ = nullptr;
-    lv_obj_t* goal_post_[2] = {};
-    lv_obj_t* goal_bar_ = nullptr;
-    lv_obj_t* goal_net_[9] = {};
-    lv_obj_t* box_line_ = nullptr;
+    int press_x_ = 0, press_y_ = 0, touch_x_ = 0, touch_y_ = 0;
     // selector
-    lv_obj_t* card_[2] = {};
     uint32_t pick_start_ = 0;
     uint32_t pick_chosen_at_ = 0;
     int pick_choice_ = -1;
@@ -227,6 +228,17 @@ private:
     std::atomic<int> pending_face_{-1};        // emoción que espera a que pase el mínimo
     std::atomic<bool> user_spoke_{false};      // ya llegó la transcripción -> pensando
     std::atomic<uint32_t> shake_at_{0};        // 0 = sin sacudida en curso
+
+    // ---- Recordatorio de reunión ----
+    std::mutex reminder_mutex_;                // protege reminder_title_ y reminder_place_
+    std::string reminder_title_;
+    std::string reminder_place_;
+    std::atomic<int64_t> reminder_start_us_{0};
+    std::atomic<bool> reminder_at_start_{false};
+    std::atomic<bool> reminder_on_{false};
+    std::atomic<uint32_t> reminder_version_{0};
+    uint32_t reminder_shown_version_ = 0;
+    std::function<void()> on_reminder_touch_;
 };
 
 #endif  // FACE_DISPLAY_H

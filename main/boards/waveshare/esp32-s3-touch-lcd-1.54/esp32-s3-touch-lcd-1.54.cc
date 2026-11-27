@@ -3,6 +3,10 @@
 #include "display/lcd_display.h"
 #include "face_display.h"
 #include "shake_detector.h"
+#include "calendar_reminders.h"
+#if __has_include("calendar_secret.h")
+#include "calendar_secret.h"  // CALENDAR_REMINDERS_URL (no se versiona: lleva la clave)
+#endif
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
@@ -110,6 +114,7 @@ private:
     i2c_master_bus_handle_t i2c_bus_;
     LcdDisplay* display_;
     ShakeDetector* shake_detector_ = nullptr;
+    CalendarReminders* calendar_reminders_ = nullptr;
     PowerManager* power_manager_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
 
@@ -349,6 +354,7 @@ public:
         InitializeButtons();
         InitializeTools();
         InitializeShakeDetector();
+        InitializeCalendarReminders();
         GetBacklight()->RestoreBrightness();
     }
 
@@ -361,6 +367,30 @@ public:
             }
         });
         shake_detector_->Start();
+    }
+
+    // Recordatorios de Google Calendar (5 min antes y al empezar). Ver recordatorios/LEEME.md.
+    void InitializeCalendarReminders() {
+#ifdef CALENDAR_REMINDERS_URL
+        auto face = static_cast<FaceDisplay*>(display_);
+        CalendarReminders::Hooks hooks;
+        hooks.wake = [this]() {
+            if (power_save_timer_ != nullptr) {
+                power_save_timer_->WakeUp();  // sacar la pantalla del modo atenuado
+            }
+        };
+        hooks.show = [face](const std::string& title, int64_t start_us, bool at_start,
+                            const std::string& place) {
+            face->ShowReminder(title, start_us, at_start, place);
+        };
+        hooks.hide = [face]() { face->HideReminder(); };
+        calendar_reminders_ = new CalendarReminders(CALENDAR_REMINDERS_URL, std::move(hooks));
+        face->SetOnReminderTouch([this]() { calendar_reminders_->Confirm("toque"); });
+        calendar_reminders_->RegisterTools();
+        calendar_reminders_->Start();
+#else
+        ESP_LOGW(TAG, "Calendar reminders off: no calendar_secret.h");
+#endif
     }
 
     virtual AudioCodec* GetAudioCodec() override {
