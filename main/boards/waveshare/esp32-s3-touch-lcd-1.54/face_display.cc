@@ -1013,13 +1013,20 @@ void FaceDisplay::ApplyPose(const Pose& pose, float blink, uint32_t now) {
 
     // Ecualizador: barras que suben y bajan (.8 s) con desfasajes como en el CSS.
     static const uint32_t kEqDelays[5] = {0, 150, 300, 100, 250};
+    // Nivel de la voz que entra por el micrófono: sube rápido y baja más lento.
+    static float mic_env = 0;
+    float mic_raw = 0;
+    if (esp_timer_get_time() - lip_sync::mic_us.load() < 200 * 1000) mic_raw = lip_sync::mic.load();
+    mic_env += (mic_raw - mic_env) * (mic_raw > mic_env ? 0.7f : 0.25f);
     const float eq_total = 5 * kEqBarW + 4 * kEqGap;
     for (int i = 0; i < 5; i++) {
         if (pose.eq_opa <= 0.01f) {
             SetOpa(eq_[i], 0);
             continue;
         }
-        float h = Lerp(kEqMinH, kEqMaxH, Wave(now, 800, kEqDelays[i]));
+        // Cada barra sigue la voz, con su propio vaivén para que no suban todas iguales.
+        float h = Lerp(kEqMinH, kEqMaxH,
+                       std::min(1.0f, mic_env * (0.6f + 0.4f * Wave(now, 360, kEqDelays[i]))));
         float cx = kCenter - eq_total / 2.0f + i * (kEqBarW + kEqGap) + kEqBarW / 2.0f;
         // Anclada abajo: se rota el pie de la barra y se sube media altura.
         float bx = tx(cx, kEqBottom), by = ty(cx, kEqBottom);

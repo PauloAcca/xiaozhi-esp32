@@ -49,6 +49,26 @@ class LipSyncCodec : public BoxAudioCodec {
 public:
     using BoxAudioCodec::BoxAudioCodec;
 
+    // Volumen del micrófono (primer canal), para que las barras de "escuchando" sigan la voz.
+    bool InputData(std::vector<int16_t>& data) override {
+        bool ok = BoxAudioCodec::InputData(data);
+        if (ok && !data.empty()) {
+            size_t stride = std::max(1, input_channels());
+            float acc = 0;
+            size_t n = 0;
+            for (size_t i = 0; i < data.size(); i += stride, n++) {
+                float v = data[i];
+                acc += v * v;
+            }
+            float rms = sqrtf(acc / n);
+            float db = rms > 1.0f ? 20.0f * log10f(rms / 32768.0f) : -90.0f;
+            float level = (db + 58.0f) / 30.0f;  // -58 dBFS silencio, -28 dBFS voz fuerte
+            lip_sync::mic.store(level < 0 ? 0 : (level > 1 ? 1 : level));
+            lip_sync::mic_us.store(esp_timer_get_time());
+        }
+        return ok;
+    }
+
     void OutputData(std::vector<int16_t>& data) override {
         const size_t chunk = std::max(1, output_sample_rate() / 50);  // 20 ms
         if (data.size() <= chunk) {

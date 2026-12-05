@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstring>
 
 #define TAG "CalendarReminders"
 
@@ -39,6 +40,7 @@ constexpr uint8_t kFiredBefore = 1;
 constexpr uint8_t kFiredStart = 2;
 constexpr uint8_t kAnnouncedBefore = 4;         // el aviso previo se llegó a decir
 constexpr int64_t kCloseDeadline = 8 * kSecond; // confirmado sin respuesta hablada: cortar igual
+constexpr int kCloseNow = 3;                    // close_stage_: cancelado por toque, cortar ya
 
 std::string Sanitize(const std::string& text) {
     std::string out;
@@ -443,6 +445,14 @@ void CalendarReminders::Announce(int64_t now) {
     }
     app.Schedule([]() { Application::GetInstance().PlaySound(Lang::Sounds::OGG_POPUP); });
     vTaskDelay(pdMS_TO_TICKS(700));  // que suene antes de abrir el micrófono
+    {
+        // ¿Lo confirmaste (tocando la pantalla) mientras sonaba? Entonces no arrancar la charla.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!active_) {
+            ESP_LOGI(TAG, "Reminder cancelled before speaking");
+            return;
+        }
+    }
     if (app.StartConversationWithAudio(SpeechPackets())) {
         ESP_LOGI(TAG, "Reminder announced");
     } else {
@@ -456,10 +466,19 @@ void CalendarReminders::Confirm(const char* how) {
         return;
     }
     ESP_LOGI(TAG, "Reminder confirmed (%s): %s", how, active_->title.c_str());
+    last_confirmed_title_ = active_->title;
+    last_confirmed_at_ = esp_timer_get_time();
     active_.reset();
-    // Cuando termine de contestar ("¡Dale!"), cortar la charla en vez de quedarse escuchando.
-    close_deadline_.store(esp_timer_get_time() + kCloseDeadline);
-    close_stage_.store(1);
+    if (strcmp(how, "toque") == 0) {
+        // Tocaste la pantalla: cortar ya, aunque el aviso todavía no haya empezado a hablar.
+        // La frase que falta mandar se descarta, así el asistente no la recibe.
+        Application::GetInstance().ClearInjectedAudio();
+        close_stage_.store(kCloseNow);
+    } else {
+        // Cuando termine de contestar ("¡Dale!"), cortar la charla en vez de quedarse escuchando.
+        close_deadline_.store(esp_timer_get_time() + kCloseDeadline);
+        close_stage_.store(1);
+    }
     if (hooks_.hide) {
         hooks_.hide();
     }
@@ -472,6 +491,22 @@ void CalendarReminders::CloseAfterConfirm(int64_t now) {
     }
     auto& app = Application::GetInstance();
     auto state = app.GetDeviceState();
+    if (stage >= kCloseNow) {
+        // Por toque: cortar apenas se pueda. Conectando, esperar a que abra; hablando, cortar la
+        // voz (una sola vez) y después cerrar.
+        if (state == kDeviceStateListening) {
+            ESP_LOGI(TAG, "Cancelled by touch; closing the conversation");
+            close_stage_.store(0);
+            app.ClearInjectedAudio();
+            app.ToggleChatState();
+        } else if (state == kDeviceStateSpeaking && stage == kCloseNow) {
+            close_stage_.store(kCloseNow + 1);
+            app.AbortSpeaking(kAbortReasonNone);
+        } else if (state == kDeviceStateIdle) {
+            close_stage_.store(0);
+        }
+        return;
+    }
     if (state == kDeviceStateSpeaking) {
         close_stage_.store(2);  // está contestando: cortar cuando termine
     } else if (state == kDeviceStateListening &&
@@ -528,6 +563,20 @@ std::string CalendarReminders::DescribeForAssistant() {
         cJSON_AddStringToObject(root, "que_hacer", what.c_str());
     } else {
         cJSON_AddBoolToObject(root, "recordatorio_activo", false);
+        if (!last_confirmed_title_.empty() && now - last_confirmed_at_ < 2 * kMinute) {
+            // La frase del aviso llegó igual al servidor, pero ya confirmaste (p. ej. tocando la
+            // pantalla): que no conteste "no tenés nada".
+            cJSON_AddStringToObject(root, "recien_confirmado", last_confirmed_title_.c_str());
+            cJSON_AddStringToObject(root, "que_hacer",
+                                    "El usuario ya confirmó este recordatorio hace un momento "
+                                    "(por ejemplo tocando la pantalla). No digas que no tiene "
+                                    "reuniones: contestá solo '¡Listo!' y nada más.");
+            char* text = cJSON_PrintUnformatted(root);
+            std::string result = text != nullptr ? text : "{}";
+            cJSON_free(text);
+            cJSON_Delete(root);
+            return result;
+        }
         cJSON* list = cJSON_AddArrayToObject(root, "proximas_reuniones");
         int count = 0;
         for (const auto& ev : events_) {

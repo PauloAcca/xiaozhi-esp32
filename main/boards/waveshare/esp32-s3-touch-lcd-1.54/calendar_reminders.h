@@ -89,8 +89,11 @@ private:
     std::vector<Fired> fired_;
     std::optional<Active> active_;
     bool wake_pending_ = false;
+    std::string last_confirmed_title_;   // para no contestar "no tenés nada" justo después
+    int64_t last_confirmed_at_ = 0;
     bool reask_pending_ = false;
-    std::atomic<int> close_stage_{0};  // 1 = confirmado, 2 = ya contestó: cortar al terminar
+    // 1 = confirmado, 2 = ya contestó: cortar al terminar; 3/4 = cancelado por toque: cortar ya
+    std::atomic<int> close_stage_{0};
     std::atomic<int64_t> close_deadline_{0};
     TaskHandle_t task_ = nullptr;
 };

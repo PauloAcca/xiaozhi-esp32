@@ -90,8 +90,8 @@ void FaceDisplay::DrawRemind(uint32_t now, bool at_start) {
 
     if (!at_start) {
         // Ojos mirando arriba, con parpadeo.
-        PlaceEye(s.r_eye[0], 74, 18, 28, 36, 13, 0.34f, 0, 0, blink);
-        PlaceEye(s.r_eye[1], 138, 18, 28, 36, 13, 0.34f, 0, 0, blink);
+        PlaceEye(s.r_eye[0], 84, 18, 28, 36, 13, 0.34f, 0, 0, blink);
+        PlaceEye(s.r_eye[1], 128, 18, 28, 36, 13, 0.34f, 0, 0, blink);
 
         // Texto y barra: cinco veces por segundo alcanza.
         if (now - s.rem_last_draw >= 200 || s.rem_last_sec == -100000) {
@@ -112,8 +112,8 @@ void FaceDisplay::DrawRemind(uint32_t now, bool at_start) {
     } else {
         SetFrame(s.n_frame, 960.0f);  // marco rojo completo
         // Sorpresa: ojos grandes con pupila chica, boca en "o" y un punto naranja que late.
-        PlaceEye(s.n_eye[0], 62, 24, 34, 50, 10, 0.5f, 0, 0, blink);
-        PlaceEye(s.n_eye[1], 144, 24, 34, 50, 10, 0.5f, 0, 0, blink);
+        PlaceEye(s.n_eye[0], 80, 24, 34, 50, 10, 0.5f, 0, 0, blink);
+        PlaceEye(s.n_eye[1], 126, 24, 34, 50, 10, 0.5f, 0, 0, blink);
         // Anillo del punto: se expande y se desvanece cada 1,4 s (box-shadow del HTML).
         float p = (now % 1400) / 1400.0f;
         float d = 10 + 24 * p;

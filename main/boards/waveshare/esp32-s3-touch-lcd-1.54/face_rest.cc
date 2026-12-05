@@ -625,7 +625,7 @@ void FaceDisplay::DrawRest(uint32_t now) {
             RestStart(static_cast<int>(RestBeh::Ball));  // "Juego solo, entonces"
         } else if (res == 1) {
             RestReset();
-            r.idle_to = r.T + Rnd(20, 60);  // ratos de calma entre comportamientos
+            r.idle_to = r.T + Rnd(12, 35);  // ratos de calma entre comportamientos
             if (was_invite) next_invite_ = now + 180000 + esp_random() % 180000;
             if (screen_ != Screen::Rest) return;  // aceptó: ya abrió el menú
         }
@@ -649,7 +649,7 @@ void FaceDisplay::DrawRest(uint32_t now) {
             bool invite_ok = static_cast<int32_t>(now - next_invite_) >= 0;
             struct { RestBeh b; float w; } opts[] = {
                 {RestBeh::Bird, 3}, {RestBeh::Plane, 2}, {RestBeh::Ball, 3},
-                {RestBeh::Clock, clock_ok ? 2.0f : 0.0f}, {RestBeh::Sleep, night ? 5.0f : 1.5f},
+                {RestBeh::Clock, clock_ok ? 7.0f : 0.0f}, {RestBeh::Sleep, night ? 5.0f : 1.5f},
                 {RestBeh::Invite, invite_ok ? 4.0f : 0.0f}};
             float total = 0;
             for (auto& o : opts) {

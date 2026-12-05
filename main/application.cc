@@ -1402,6 +1402,11 @@ bool Application::StartConversationWithAudio(std::vector<std::vector<uint8_t>> p
     return true;
 }
 
+void Application::ClearInjectedAudio() {
+    std::lock_guard<std::mutex> lock(injected_audio_mutex_);
+    injected_audio_.clear();
+}
+
 void Application::WakeWordInvoke(const std::string& wake_word) {
     if (!protocol_) {
         return;

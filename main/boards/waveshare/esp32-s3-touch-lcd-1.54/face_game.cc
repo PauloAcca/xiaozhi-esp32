@@ -127,8 +127,8 @@ void FaceDisplay::CreateScreens() {
     {
         lv_obj_t* L = s.layer[static_cast<int>(Screen::Remind)];
         BuildFrame(L, s.r_frame, kOrange, true);
-        s.r_brow[0] = Brow(L, 72, 10, 24, -8);
-        s.r_brow[1] = Brow(L, 144, 10, 24, 8);
+        s.r_brow[0] = Brow(L, 86, 10, 24, -8);
+        s.r_brow[1] = Brow(L, 130, 10, 24, 8);
         s.r_eye[0] = MakeEye(L);
         s.r_eye[1] = MakeEye(L);
         s.r_pill = Pill(L, &font_noto_sans_basic_16_4, 60, "En 5 min");
@@ -143,8 +143,8 @@ void FaceDisplay::CreateScreens() {
         lv_obj_t* L = s.layer[static_cast<int>(Screen::RemindNow)];
         BuildFrame(L, s.n_frame, 0xff6b6b, false);
         for (auto* f : s.n_frame) lv_obj_set_style_bg_color(f, lv_color_hex(0xff6b6b), 0);
-        Brow(L, 62, 9, 28, 0);
-        Brow(L, 150, 9, 28, 0);
+        Brow(L, 83, 9, 28, 0);
+        Brow(L, 129, 9, 28, 0);
         s.n_eye[0] = MakeEye(L);
         s.n_eye[1] = MakeEye(L);
         Box(L, kWhite, LV_RADIUS_CIRCLE, 112, 84, 16, 16);  // boca en "o"
@@ -435,6 +435,11 @@ void FaceDisplay::OnTouch(lv_event_code_t code, int x, int y) {
     // Con un aviso de reunión en pantalla, tocar = "ya lo vi".
     if (reminder_on_.load() && on_reminder_touch_) {
         on_reminder_touch_();
+        return;
+    }
+    // Mientras habla, tocar la pantalla lo interrumpe (como el botón): corta y queda escuchando.
+    if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
+        Application::GetInstance().ToggleChatState();
         return;
     }
     if (!in_idle_) {

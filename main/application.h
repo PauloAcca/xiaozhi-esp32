@@ -116,6 +116,8 @@ public:
     // conversation; while listening, those packets replace the microphone ones until used up.
     // The server cannot take text from the device, so this is how reminders reach the assistant.
     bool StartConversationWithAudio(std::vector<std::vector<uint8_t>> packets);
+    // Drops injected speech that was not sent yet (e.g. the user cancelled the reminder).
+    void ClearInjectedAudio();
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
